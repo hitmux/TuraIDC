@@ -61,10 +61,15 @@ final class ZjmfV10Reservation
             ->where('status', PaymentStatus::SUCCESS)
             ->lockForUpdate()
             ->get();
-        // 超时网关款仅转入余额，不算本账单实收。
+        // 超时网关款仅转入余额（或因未实名按 SEC-025 拦截入账并标记人工复核退款），不算本账单实收。
         throw_if(
-            $successfulPayments->contains(fn (Payment $payment): bool => empty($payment->callback_raw['credited_to_balance'])
-                || empty($payment->callback_raw['ignored_business_update'])),
+            $successfulPayments->contains(function (Payment $payment): bool {
+                $raw = (array) ($payment->callback_raw ?? []);
+                $blockedForUnverified = ($raw['credit_blocked_reason'] ?? '') === 'unverified_user_recharge_blocked';
+
+                return (empty($raw['credited_to_balance']) && ! $blockedForUnverified)
+                    || empty($raw['ignored_business_update']);
+            }),
             $error
         );
 

@@ -123,7 +123,6 @@ final class PluginsIoSsrfRemediationUnitTest extends TestCase
         <noframes><script>alert(3)</script></noframes>
         <template><script>alert(4)</script></template>
         <xmp><img src=x onerror=alert(5)></xmp>
-        <plaintext>plaintext_payload</plaintext>
         <a id="ok-link" href="https://docs.example.test/guide" target="_blank" rel="opener">文档</a>
         <a id="proto-rel" href="//evil.example/a">协议相对</a>
         <a id="bs-rel1" href="/\evil.example/b">反斜杠1</a>
@@ -137,9 +136,14 @@ final class PluginsIoSsrfRemediationUnitTest extends TestCase
         $output = (string) $method->invoke($service, $html);
 
         $this->assertStringContainsString('正常文本', $output);
-        foreach (['math_payload', 'noscript', 'noembed', 'noframes', 'template', 'xmp', 'plaintext_payload', 'evil.example', 'customscheme:'] as $blocked) {
+        foreach (['math_payload', 'noscript', 'noembed', 'noframes', 'template', 'xmp', 'evil.example', 'customscheme:'] as $blocked) {
             $this->assertStringNotContainsStringIgnoringCase($blocked, $output, "不应残留危险内容：{$blocked}");
         }
+
+        // HTML5 规范中 <plaintext> 会吞噬文档后续全部内容，单独验证其整棵子树被剔除
+        $plaintextOutput = (string) $method->invoke($service, '<p>前段正常文本</p><plaintext>plaintext_payload</plaintext>');
+        $this->assertStringContainsString('前段正常文本', $plaintextOutput);
+        $this->assertStringNotContainsStringIgnoringCase('plaintext_payload', $plaintextOutput);
 
         // target="_blank" 必须强制附带 noopener 与 noreferrer，且剔除 opener
         $this->assertMatchesRegularExpression('/id="ok-link"[^>]*rel="[^"]*\bnoopener\b[^"]*\bnoreferrer\b[^"]*"|rel="[^"]*\bnoopener\b[^"]*\bnoreferrer\b[^"]*"[^>]*id="ok-link"/', $output);

@@ -232,7 +232,8 @@ const { sanitizeRenderedHtml } = await import('../htmlSanitizer.js')
   assert.equal(result.includes('id='), false, '默认应剥离 id 属性')
   assert.equal(result.includes('class='), false, '默认应剥离 class 属性')
   assert.equal(result.includes('name='), false, '默认应剥离 name 属性')
-  assert.ok(result.includes('https://example.com'), '合法 href 应保留')
+  const parsed = new DOMParser().parseFromString(result, 'text/html')
+  assert.equal(parsed.body.querySelector('a')?.getAttribute('href'), 'https://example.com', '合法 href 应保留')
 }
 
 // 25. SEC-018: 显式开启 allowCodeClasses 时仅在 code/pre/span 放行 hljs/language-* 白名单类名

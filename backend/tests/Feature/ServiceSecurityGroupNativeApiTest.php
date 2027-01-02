@@ -59,7 +59,7 @@ class ServiceSecurityGroupNativeApiTest extends TestCase
         $detailService = Mockery::mock(ServiceDetailService::class);
         $detailService
             ->shouldReceive('resolveManagedSupplierAndHost')
-            ->twice()
+            ->once()
             ->with($localService)
             ->andReturn([$supplier, 89]);
         $detailService
@@ -111,7 +111,7 @@ class ServiceSecurityGroupNativeApiTest extends TestCase
         $localService->provision_data = ['owned_security_group_ids' => [44]];
         $runtime = $this->makeFullNativeDriver();
         $detailService = Mockery::mock(ServiceDetailService::class);
-        $detailService->shouldReceive('resolveManagedSupplierAndHost')->twice()->with($localService)->andReturn([$supplier, 89]);
+        $detailService->shouldReceive('resolveManagedSupplierAndHost')->once()->with($localService)->andReturn([$supplier, 89]);
         $detailService->shouldReceive('resolveRuntimeCapabilityForSupplier')->once()->with($supplier)->andReturn($runtime);
         $detailService->shouldReceive('assertSuccess')->once()->with(Mockery::type('array'), '读取安全组');
         $detailService->shouldReceive('extractPayload')->once()->andReturn([

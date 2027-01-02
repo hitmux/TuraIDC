@@ -175,7 +175,7 @@ trait HandlesAdminLogCleanup
                 }
 
                 $fileDate = Carbon::createFromFormat('!Y-m-d', $matches[1]);
-                if ($fileDate === false || ! $fileDate->lt($cutoff)) {
+                if (! $fileDate instanceof Carbon || ! $fileDate->lt($cutoff)) {
                     continue;
                 }
 
@@ -253,26 +253,24 @@ trait HandlesAdminLogCleanup
             $currentEntry = [];
             $writeFailed = false;
 
-            $writeLines = static function (array $lines) use ($outHandle, &$writeFailed): void {
+            $writeLines = static function (array $lines) use ($outHandle): bool {
                 foreach ($lines as $entryLine) {
                     if (fwrite($outHandle, $entryLine."\n") === false) {
-                        $writeFailed = true;
-
-                        return;
+                        return false;
                     }
                 }
+
+                return true;
             };
 
-            $flushEntry = function (array $entry) use ($type, $cutoff, $writeLines, &$taskRemovedCount, &$systemRemovedCount): void {
+            $flushEntry = function (array $entry) use ($type, $cutoff, $writeLines, &$taskRemovedCount, &$systemRemovedCount): bool {
                 if ($entry === []) {
-                    return;
+                    return true;
                 }
 
                 $logDate = $this->extractLogDate((string) $entry[0]);
                 if ($logDate === null) {
-                    $writeLines($entry);
-
-                    return;
+                    return $writeLines($entry);
                 }
 
                 $isTaskLog = $this->isTaskLogLine(implode("\n", $entry));
@@ -286,24 +284,21 @@ trait HandlesAdminLogCleanup
                 if ($shouldRemoveTask) {
                     $taskRemovedCount++;
 
-                    return;
+                    return true;
                 }
 
                 if ($shouldRemoveSystem) {
                     $systemRemovedCount++;
 
-                    return;
+                    return true;
                 }
 
-                $writeLines($entry);
+                return $writeLines($entry);
             };
 
             $reader = new \SplFileObject($logPath, 'rb');
             while (! $reader->eof()) {
                 $rawLine = $reader->fgets();
-                if (! is_string($rawLine)) {
-                    break;
-                }
                 if ($rawLine === '' && $reader->eof()) {
                     break;
                 }
@@ -311,14 +306,18 @@ trait HandlesAdminLogCleanup
                 $line = rtrim($rawLine, "\r\n");
                 $logDate = $this->extractLogDate($line);
                 if ($logDate !== null) {
-                    $flushEntry($currentEntry);
+                    if (! $flushEntry($currentEntry)) {
+                        $writeFailed = true;
+                    }
                     $currentEntry = [$line];
 
                     continue;
                 }
 
                 if ($currentEntry === []) {
-                    $writeLines([$line]);
+                    if (! $writeLines([$line])) {
+                        $writeFailed = true;
+                    }
 
                     continue;
                 }
@@ -326,7 +325,9 @@ trait HandlesAdminLogCleanup
                 $currentEntry[] = $line;
             }
 
-            $flushEntry($currentEntry);
+            if (! $flushEntry($currentEntry)) {
+                $writeFailed = true;
+            }
 
             fflush($outHandle);
             fclose($outHandle);

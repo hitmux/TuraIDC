@@ -112,10 +112,11 @@ final class FinanceLifecycleRemediationTest extends TestCase
         $suffix = bin2hex(random_bytes(4));
         $user = $this->createUser('sec009');
         $product = $this->createProduct('sec009');
-        $sharedTid = 'shared-tid-'.$suffix;
+        $tidA = 'tid-a-'.$suffix;
+        $tidB = 'tid-b-'.$suffix;
 
-        [$supplierA, $serviceA, $ticketA] = $this->createTicketBinding($user, $product, 'sup-a-'.$suffix, $sharedTid);
-        [$supplierB, $serviceB, $ticketB] = $this->createTicketBinding($user, $product, 'sup-b-'.$suffix, $sharedTid);
+        [$supplierA, $serviceA, $ticketA] = $this->createTicketBinding($user, $product, 'sup-a-'.$suffix, $tidA);
+        [$supplierB, $serviceB, $ticketB] = $this->createTicketBinding($user, $product, 'sup-b-'.$suffix, $tidB);
 
         $secret = bin2hex(random_bytes(32));
         config([
@@ -132,21 +133,35 @@ final class FinanceLifecycleRemediationTest extends TestCase
 
         $callbackService = app(TicketUpstreamCallbackService::class);
 
-        // 未携带 supplier_id / service_id 且命中多供应商绑定时拒绝歧义写入
+        // 跨供应商伪造回调（使用 tidA 但声明 supplierB）必须被 40300 拒绝，不得污染工单 A
         try {
             $callbackService->receiveReply($sign([
-                'tid' => $sharedTid,
-                'event_id' => 'evt-ambiguous-'.$suffix,
-                'content' => '歧义回调',
+                'tid' => $tidA,
+                'supplier_id' => (int) $supplierB->id,
+                'event_id' => 'evt-wrong-supplier-'.$suffix,
+                'content' => '跨供应商越权回复',
             ]), false, false);
-            $this->fail('命中多供应商同名 tid 且未提供作用域应拒绝');
+            $this->fail('supplier_id 与工单绑定不匹配时应返回 40300 拒绝');
         } catch (BusinessException $exception) {
-            $this->assertSame(40900, $exception->getErrorCode());
+            $this->assertSame(40300, $exception->getErrorCode());
         }
 
-        // 携带 supplier_id 精确投递至供应商 B 的工单，不污染工单 A
+        // 跨服务伪造回调（使用 tidA 但声明 serviceB）必须被 40300 拒绝
+        try {
+            $callbackService->receiveReply($sign([
+                'tid' => $tidA,
+                'service_id' => (int) $serviceB->id,
+                'event_id' => 'evt-wrong-service-'.$suffix,
+                'content' => '跨服务越权回复',
+            ]), false, false);
+            $this->fail('service_id 与工单绑定不匹配时应返回 40300 拒绝');
+        } catch (BusinessException $exception) {
+            $this->assertSame(40300, $exception->getErrorCode());
+        }
+
+        // 携带匹配的 supplier_id 与 service_id 精确投递至工单 B，不污染工单 A
         $result = $callbackService->receiveReply($sign([
-            'tid' => $sharedTid,
+            'tid' => $tidB,
             'supplier_id' => (int) $supplierB->id,
             'service_id' => (int) $serviceB->id,
             'event_id' => 'evt-b-'.$suffix,

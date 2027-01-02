@@ -4541,7 +4541,9 @@ class PaymentService
         };
 
         // SEC-025：开启充值实名要求时，未实名用户禁止通过取消/过期账单迟到回调绕过实名认证直接入账现金余额。
-        if ($this->rechargeRequiresVerification() && ! $lockedUser->hasCompletedVerification()) {
+        if (in_array($reason, ['cancelled_invoice', 'payment_window_expired'], true)
+            && $this->rechargeRequiresVerification()
+            && ! $lockedUser->hasCompletedVerification()) {
             $callbackRaw = array_merge($existingRaw, $raw, $reasonFlags, [
                 'abnormal_invoice_payment' => true,
                 'credited_to_balance' => false,

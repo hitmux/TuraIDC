@@ -6,12 +6,15 @@ namespace Tests\Feature\Security;
 
 use App\Constants\InvoiceStatus;
 use App\Constants\OrderStatus;
+use App\Constants\PaymentGatewayCode;
+use App\Constants\PaymentStatus;
 use App\Constants\ServiceStatus;
 use App\Contracts\Integrations\Social\SocialLoginProvider;
 use App\Models\AdminUser;
 use App\Models\ApiKey;
 use App\Models\Invoice;
 use App\Models\Order;
+use App\Models\Payment;
 use App\Models\Product;
 use App\Models\Role;
 use App\Models\Service;
@@ -248,7 +251,7 @@ final class AuthAccessRemediationTest extends TestCase
             'paid_at' => now(),
         ]);
 
-        Invoice::query()->create([
+        $invoice = Invoice::query()->create([
             'invoice_no' => 'INVSEC008'.strtoupper(bin2hex(random_bytes(4))),
             'user_id' => (int) $user->id,
             'order_id' => (int) $order->id,
@@ -261,9 +264,22 @@ final class AuthAccessRemediationTest extends TestCase
             'due_date' => now()->addDay(),
         ]);
 
+        Payment::query()->create([
+            'payment_no' => Payment::generatePaymentNo(),
+            'user_id' => (int) $user->id,
+            'order_id' => (int) $order->id,
+            'invoice_id' => (int) $invoice->id,
+            'gateway' => PaymentGatewayCode::ALIPAY,
+            'gateway_key' => PaymentGatewayCode::ALIPAY,
+            'amount' => '50.00',
+            'status' => PaymentStatus::SUCCESS,
+            'paid_at' => now(),
+        ]);
+
         $service = Service::query()->create([
             'user_id' => (int) $user->id,
             'order_id' => (int) $order->id,
+            'invoice_id' => (int) $invoice->id,
             'product_id' => (int) $product->id,
             'name' => 'sec008-srv',
             'status' => ServiceStatus::PENDING,
@@ -292,8 +308,8 @@ final class AuthAccessRemediationTest extends TestCase
                 'user_id' => (int) $user->id,
                 'name' => 'sec023-key',
                 'key_prefix' => 'tk_sec023',
-                'key_hash' => hash('sha256', 'sec023-secret-'.bin2hex(random_bytes(8))),
-                'api_access_version' => $initialVersion,
+                'secret_hash' => hash('sha256', 'sec023-secret-'.bin2hex(random_bytes(8))),
+                'secret_last4' => '1234',
                 'status' => ApiKey::STATUS_ENABLED,
             ]);
         }

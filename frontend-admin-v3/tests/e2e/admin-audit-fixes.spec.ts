@@ -117,6 +117,7 @@ const TICKET = {
       ticket_id: 1,
       user_id: 0,
       content: ESCAPED_DOC,
+      is_legacy_html: true,
       is_staff: 1,
       sender_name: '上游客服',
       attachments: [] as Array<Record<string, unknown>>,

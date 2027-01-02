@@ -226,6 +226,7 @@ class ZjmfV10ReservationCancellationTest extends TestCase
     private function makeReservation(bool $v10 = true, bool $expired = false, int $stockReserved = 1): array
     {
         $user = User::factory()->create();
+        $user->forceFill(['is_verified' => 1, 'verification_status' => 2])->save();
         $product = Product::query()->create([
             'name' => 'V10 预留测试',
             'product_type' => ProductType::CLOUD_SERVER,

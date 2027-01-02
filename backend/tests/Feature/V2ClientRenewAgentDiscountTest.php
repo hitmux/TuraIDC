@@ -170,6 +170,9 @@ class V2ClientRenewAgentDiscountTest extends TestCase
         $this->assertNotNull($service);
         $this->assertSame('99.00', (string) $service->fresh()->amount, '服务金额必须记录未打折的续费原价');
 
+        // auto_setup=0 商品开通后处于待开通状态，按 SEC-004 需先激活为 ACTIVE 再发起续费
+        $service->forceFill(['status' => ServiceStatus::ACTIVE])->save();
+
         // 续费只叠加一次代理折扣（84.15）；若把折后实付额当原价，这里会二次叠加成 71.53
         $invoice = app(ServiceRenewService::class)->createRenewInvoiceForUser(
             $user, (int) $service->id, 'monthly', 0, ['trace_id' => 'purchase-renew-'.$suffix]

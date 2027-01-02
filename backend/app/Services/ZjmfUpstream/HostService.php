@@ -181,9 +181,7 @@ class HostService
             return ['status' => 400, 'msg' => '不支持的功能面板'];
         }
 
-        if ($actionEndpoint === '') {
-            $actionEndpoint = $this->defaultActionEndpoint($serviceId);
-        }
+        $actionEndpoint = $this->sanitizeActionEndpoint($actionEndpoint, $serviceId);
 
         $fields = $this->customAreaRows(
             $service,
@@ -198,6 +196,27 @@ class HostService
                 'html' => $this->renderClientAreaHtml($definition['name'], $fields, $actionEndpoint),
             ],
         ];
+    }
+
+    private function sanitizeActionEndpoint(string $actionEndpoint, int $serviceId): string
+    {
+        $actionEndpoint = trim($actionEndpoint);
+        if ($actionEndpoint === '') {
+            return $this->defaultActionEndpoint($serviceId);
+        }
+
+        if (str_starts_with($actionEndpoint, '/') && ! str_starts_with($actionEndpoint, '//') && ! str_starts_with($actionEndpoint, '/\\')) {
+            return $actionEndpoint;
+        }
+
+        $parts = parse_url($actionEndpoint);
+        $scheme = strtolower((string) ($parts['scheme'] ?? ''));
+        $host = trim((string) ($parts['host'] ?? ''));
+        if (in_array($scheme, ['http', 'https'], true) && $host !== '') {
+            return $actionEndpoint;
+        }
+
+        return $this->defaultActionEndpoint($serviceId);
     }
 
     private function defaultActionEndpoint(int $serviceId): string
