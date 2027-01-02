@@ -139,7 +139,15 @@ LUA;
     public function invalidateLoginCodes(int $userId, string $email, string $phone): void
     {
         $cache = Cache::store('redis_volatile');
-        $purposes = ['login', 'reset_password', 'two_factor_recovery', 'default'];
+        $purposes = [
+            'login',
+            'reset_password',
+            'two_factor_recovery',
+            'passkey_step_up',
+            'verify_bound_email',
+            'verify_bound_phone',
+            'default',
+        ];
 
         foreach (['guest', $userId] as $scope) {
             foreach ($purposes as $purpose) {

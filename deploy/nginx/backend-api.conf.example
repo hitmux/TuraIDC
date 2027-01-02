@@ -112,6 +112,9 @@ server {
     location ^~ /api/internal/ {
         return 404;
     }
+    location ~* ^/index\.php/api/internal(?:/|$) {
+        return 404;
+    }
 
     # ---- VNC WebSocket 中继：仅转发到本机回环 vnc:relay，并清空伪造代理头 ----
     location ^~ /ws/vnc {

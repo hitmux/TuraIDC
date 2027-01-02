@@ -28,7 +28,9 @@ use App\Support\DatabaseSchema;
 use App\Support\SensitiveDataSanitizer;
 use App\Support\TextSanitizer;
 use Carbon\CarbonInterface;
+use Illuminate\Cache\RedisStore;
 use Illuminate\Contracts\Cache\LockProvider;
+use Illuminate\Redis\Connections\PhpRedisConnection;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
@@ -41,13 +43,29 @@ class AuthService
 
     private const ADMIN_LOGIN_MAX_FAILED_ATTEMPTS = 5;
 
-    /** 账号级全局锁定阈值：仅当来自多 IP 轮换攻击（>=3 个不同 IP）时才生效，防止单 IP 恶意锁死管理员账号 */
+    /** 账号级全局锁定阈值：仅当来自多 IP 轮换攻击（>=3 个不同 IP 且累计 >=5 次）时才生效，防止单 IP 恶意锁死管理员账号 */
     private const ADMIN_LOGIN_GLOBAL_MAX_FAILED_ATTEMPTS = 5;
 
     /** 触发管理员账号级全局锁定所需的最少不同失败来源 IP 数 */
     private const ADMIN_LOGIN_GLOBAL_MIN_IPS = 3;
 
     private const ADMIN_LOGIN_FAILED_WINDOW_SECONDS = 1800;
+
+    private const REDIS_ATOMIC_INCR_WITH_TTL_SCRIPT = <<<'LUA'
+local current = redis.call('INCR', KEYS[1])
+if current == 1 or redis.call('TTL', KEYS[1]) < 0 then
+    redis.call('EXPIRE', KEYS[1], tonumber(ARGV[1]))
+end
+return current
+LUA;
+
+    private const REDIS_ATOMIC_SADD_WITH_TTL_SCRIPT = <<<'LUA'
+redis.call('SADD', KEYS[1], ARGV[1])
+if redis.call('TTL', KEYS[1]) < 0 then
+    redis.call('EXPIRE', KEYS[1], tonumber(ARGV[2]))
+end
+return redis.call('SCARD', KEYS[1])
+LUA;
 
     /** 密码重置后的 2FA 自助恢复冷却期（24 小时），阻断单因素「重置密码 → 自助关闭 2FA」链 */
     public const PASSWORD_RESET_COOLDOWN_PREFIX = '2fa:pwd_reset_cooldown:';
@@ -1151,8 +1169,7 @@ class AuthService
             }
 
             $codeService = app(VerificationCodeService::class);
-            $verified = $codeService->verifyEmailCode($userId, $boundEmail, $emailCode, 'passkey_step_up')
-                || $codeService->verifyEmailCode($userId, $boundEmail, $emailCode, 'verify_bound_email');
+            $verified = $codeService->verifyEmailCode($userId, $boundEmail, $emailCode, 'passkey_step_up');
             if (! $verified) {
                 throw new BusinessException('邮箱验证码错误或已过期', 42200, 422);
             }
@@ -1171,8 +1188,7 @@ class AuthService
             }
 
             $codeService = app(VerificationCodeService::class);
-            $verified = $codeService->verifyPhoneCode($userId, $boundPhone, $phoneCode, 'passkey_step_up')
-                || $codeService->verifyPhoneCode($userId, $boundPhone, $phoneCode, 'verify_bound_phone');
+            $verified = $codeService->verifyPhoneCode($userId, $boundPhone, $phoneCode, 'passkey_step_up');
             if (! $verified) {
                 throw new BusinessException('短信验证码错误或已过期', 42200, 422);
             }
@@ -2573,8 +2589,8 @@ class AuthService
                 throw new BusinessException('登录失败次数过多，请 30 分钟后再试', 42900, 429);
             }
         } else {
-            $distinctIps = (array) $store->get($this->adminLoginFailedIpsKey($normalizedUsername), []);
-            if (count($distinctIps) >= self::ADMIN_LOGIN_GLOBAL_MIN_IPS
+            $distinctIpCount = $this->countAdminLoginFailedIps($normalizedUsername);
+            if ($distinctIpCount >= self::ADMIN_LOGIN_GLOBAL_MIN_IPS
                 && $globalAttempts >= self::ADMIN_LOGIN_GLOBAL_MAX_FAILED_ATTEMPTS) {
                 throw new BusinessException('登录失败次数过多，请 30 分钟后再试', 42900, 429);
             }
@@ -2593,26 +2609,15 @@ class AuthService
 
     private function recordAdminLoginFailure(string $normalizedUsername, ?string $ip = null): void
     {
-        $store = Cache::store('redis_volatile');
-        $expiresAt = now()->addSeconds(self::ADMIN_LOGIN_FAILED_WINDOW_SECONDS);
+        $ttlSeconds = self::ADMIN_LOGIN_FAILED_WINDOW_SECONDS;
 
-        // 先 add(0, ttl) 再原子 increment，避免并发丢计数及每次失败无限续期 TTL
-        $accountKey = $this->adminLoginFailureKey($normalizedUsername);
-        $store->add($accountKey, 0, $expiresAt);
-        $store->increment($accountKey, 1);
+        // Redis 环境下用 Lua 原子执行 INCR + TTL<0 时 EXPIRE，根除 add/increment 间临界过期导致 TTL=-1 永久锁死
+        $this->incrementVolatileCounter($this->adminLoginFailureKey($normalizedUsername), $ttlSeconds);
 
         $normalizedIp = trim((string) ($ip ?? ''));
         if ($normalizedIp !== '') {
-            $ipKey = $this->adminLoginIpFailureKey($normalizedUsername, $normalizedIp);
-            $store->add($ipKey, 0, $expiresAt);
-            $store->increment($ipKey, 1);
-
-            $ipsKey = $this->adminLoginFailedIpsKey($normalizedUsername);
-            $ips = (array) $store->get($ipsKey, []);
-            if (! isset($ips[$normalizedIp])) {
-                $ips[$normalizedIp] = true;
-                $store->put($ipsKey, $ips, $expiresAt);
-            }
+            $this->incrementVolatileCounter($this->adminLoginIpFailureKey($normalizedUsername, $normalizedIp), $ttlSeconds);
+            $this->recordAdminLoginFailedIp($normalizedUsername, $normalizedIp, $ttlSeconds);
         }
 
         $this->loginRiskControlService->recordFailedAttempt(
@@ -2620,6 +2625,72 @@ class AuthService
             $ip,
             LoginRiskControlService::SCOPE_ADMIN,
         );
+    }
+
+    private function incrementVolatileCounter(string $key, int $ttlSeconds): void
+    {
+        $repository = Cache::store('redis_volatile');
+        $store = $repository->getStore();
+        if ($store instanceof RedisStore) {
+            try {
+                $connection = $store->connection();
+                $arguments = [$store->getPrefix().$key, $ttlSeconds];
+                $connection->command('eval', $connection instanceof PhpRedisConnection
+                    ? [self::REDIS_ATOMIC_INCR_WITH_TTL_SCRIPT, $arguments, 1]
+                    : [self::REDIS_ATOMIC_INCR_WITH_TTL_SCRIPT, 1, ...$arguments]);
+
+                return;
+            } catch (\Throwable $exception) {
+                report($exception);
+            }
+        }
+
+        $repository->add($key, 0, now()->addSeconds($ttlSeconds));
+        $repository->increment($key, 1);
+    }
+
+    private function recordAdminLoginFailedIp(string $normalizedUsername, string $normalizedIp, int $ttlSeconds): void
+    {
+        $ipsKey = $this->adminLoginFailedIpsKey($normalizedUsername);
+        $repository = Cache::store('redis_volatile');
+        $store = $repository->getStore();
+        if ($store instanceof RedisStore) {
+            try {
+                $connection = $store->connection();
+                $arguments = [$store->getPrefix().$ipsKey, $normalizedIp, $ttlSeconds];
+                $connection->command('eval', $connection instanceof PhpRedisConnection
+                    ? [self::REDIS_ATOMIC_SADD_WITH_TTL_SCRIPT, $arguments, 1]
+                    : [self::REDIS_ATOMIC_SADD_WITH_TTL_SCRIPT, 1, ...$arguments]);
+
+                return;
+            } catch (\Throwable $exception) {
+                report($exception);
+            }
+        }
+
+        $ips = (array) $repository->get($ipsKey, []);
+        if (! isset($ips[$normalizedIp])) {
+            $ips[$normalizedIp] = true;
+            $repository->put($ipsKey, $ips, now()->addSeconds($ttlSeconds));
+        }
+    }
+
+    private function countAdminLoginFailedIps(string $normalizedUsername): int
+    {
+        $ipsKey = $this->adminLoginFailedIpsKey($normalizedUsername);
+        $repository = Cache::store('redis_volatile');
+        $store = $repository->getStore();
+        if ($store instanceof RedisStore) {
+            try {
+                $connection = $store->connection();
+
+                return (int) $connection->command('scard', [$store->getPrefix().$ipsKey]);
+            } catch (\Throwable $exception) {
+                report($exception);
+            }
+        }
+
+        return count((array) $repository->get($ipsKey, []));
     }
 
     private function clearAdminLoginFailures(string $normalizedUsername, ?string $ip = null): void

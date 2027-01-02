@@ -51,7 +51,7 @@ class TextSanitizer
             for ($stripPass = 0; $stripPass < self::MAX_ENTITY_DECODE_PASSES; $stripPass++) {
                 $beforeStrip = $normalized;
                 $normalized = preg_replace('/&(?:#[0-9]+|#x[0-9a-f]+|[a-z][a-z0-9]+);/i', '', $normalized) ?? $normalized;
-                $normalized = preg_replace('/&(?:#[0-9]+|#x[0-9a-f]+|(?:lt|gt|amp)(?![a-z0-9]))/i', '', $normalized) ?? $normalized;
+                $normalized = preg_replace('/&(?:#[0-9]+|#x[0-9a-f]+|(?:lt|gt|amp)(?![a-z0-9_=-]))/i', '', $normalized) ?? $normalized;
                 if ($normalized === $beforeStrip) {
                     break;
                 }
@@ -66,9 +66,10 @@ class TextSanitizer
         $decoded = html_entity_decode($value, ENT_QUOTES | ENT_HTML5, 'UTF-8');
 
         // 归一化无分号 HTML5 尖括号实体（如 &#60form&#62、&#x3cimg、&lt/script>），
-        // 避免 PHP html_entity_decode 漏解而被浏览器 DOMParser 解析为标签。
-        $decoded = preg_replace('/&(?:#0*60(?![0-9;])|#x0*3c(?![0-9a-f;])|lt(?![a-z0-9;]))/i', '<', $decoded) ?? $decoded;
-        $decoded = preg_replace('/&(?:#0*62(?![0-9;])|#x0*3e(?![0-9a-f;])|gt(?![a-z0-9;]))/i', '>', $decoded) ?? $decoded;
+        // 避免 PHP html_entity_decode 漏解而被浏览器 DOMParser 解析为标签；
+        // 同时排除后接 _ / = / - 的常见 URL 查询参数键名（如 &lt_id=4、&lt=2）。
+        $decoded = preg_replace('/&(?:#0*60(?![0-9;])|#x0*3c(?![0-9a-f;])|lt(?![a-z0-9_=-]|;))/i', '<', $decoded) ?? $decoded;
+        $decoded = preg_replace('/&(?:#0*62(?![0-9;])|#x0*3e(?![0-9a-f;])|gt(?![a-z0-9_=-]|;))/i', '>', $decoded) ?? $decoded;
 
         return $decoded;
     }

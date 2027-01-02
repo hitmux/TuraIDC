@@ -634,9 +634,11 @@ class TurnstileCaptchaService
         var effectiveAppearance = typeof options.appearance === 'string' && options.appearance
             ? options.appearance
             : (isRegisterInteractive ? 'always' : APPEARANCE);
+        var rawScene = typeof options.scene === 'string' ? options.scene.trim() : '';
+        var safeSceneAction = /^[A-Za-z0-9_-]{1,32}$/.test(rawScene) ? rawScene : '';
         var effectiveAction = typeof options.action === 'string' && options.action
             ? options.action
-            : (isRegisterInteractive ? 'client_register' : '');
+            : (isRegisterInteractive ? 'client_register' : safeSceneAction);
 
         // 前端可能沿用 GeeTest 的 captchaId 字段传入站点密钥，优先使用注册专用密钥（如已配置）或传入值
         var siteKey = String(

@@ -376,6 +376,9 @@ server {
     location ^~ /api/internal/ {
         return 404;
     }
+    location ~* ^/index\.php/api/internal(?:/|$) {
+        return 404;
+    }
 
     # VNC WebSocket 仅由 API 站点转发到内部 Relay
     location ^~ /ws/vnc {

@@ -139,12 +139,18 @@ final class AuthAccessRemediationUnitTest extends TestCase
             $this->assertSame(41000, $exception->getErrorCode());
         }
 
-        // 正向 3：无密码/纯 OAuth 用户使用已绑定邮箱验证码完成 Step-Up
+        // 正向 3：无密码/纯 OAuth 用户使用已绑定邮箱验证码完成 Step-Up（严格仅接受 passkey_step_up，不回退 verify_bound_email）
         $codeService = Mockery::mock(VerificationCodeService::class);
         $codeService->shouldReceive('verifyEmailCode')
             ->once()
             ->with(101, 'passkey-stepup@example.test', '654321', 'passkey_step_up')
             ->andReturn(true);
+        $codeService->shouldReceive('verifyEmailCode')
+            ->once()
+            ->with(101, 'passkey-stepup@example.test', '999999', 'passkey_step_up')
+            ->andReturn(false);
+        $codeService->shouldNotReceive('verifyEmailCode')
+            ->with(101, 'passkey-stepup@example.test', Mockery::any(), 'verify_bound_email');
         $this->app->instance(VerificationCodeService::class, $codeService);
 
         $authService->verifyClientPasskeyStepUp(
@@ -155,6 +161,20 @@ final class AuthAccessRemediationUnitTest extends TestCase
             $twoFactor,
             $webAuthn,
         );
+
+        try {
+            $authService->verifyClientPasskeyStepUp(
+                $user,
+                ['email_code' => '999999'],
+                '198.51.100.1',
+                'Mozilla/5.0',
+                $twoFactor,
+                $webAuthn,
+            );
+            $this->fail('非 passkey_step_up 场景验证码必须被拒绝');
+        } catch (BusinessException $exception) {
+            $this->assertSame(42200, $exception->getErrorCode());
+        }
 
         // 正向 4：已开启 2FA 用户仅凭 TOTP 验证码即可完成 Step-Up（不死锁无密码账号）
         $twoFactorEnabled = Mockery::mock(TwoFactorService::class);

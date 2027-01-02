@@ -1780,11 +1780,12 @@ function resolveInitialTab(): SettingsTab {
 }
 
 const activeTab = ref<SettingsTab>(resolveInitialTab());
-const canManageSettings = computed(() => hasAdminPermission(AdminPermissions.SETTINGS_MANAGE));
 const canManageSite = computed(() => hasAdminPermission(AdminPermissions.SITE_MANAGE));
 const canRevealSettingsSecret = computed(() => hasAdminPermission(AdminPermissions.SETTINGS_SECRET_REVEAL));
 const canManageCurrentTab = computed(() =>
-  activeTab.value === 'site_hero' ? canManageSite.value : canManageSettings.value,
+  activeTab.value === 'site_hero'
+    ? canManageSite.value
+    : activeGroups.value.some((group) => canManageSettingsGroup(group)),
 );
 
 function refreshCurrentTab() {
@@ -1853,15 +1854,19 @@ async function loadSettings() {
 }
 
 async function saveSettings() {
-  if (!canManageSettings.value) {
+  if (!canManageCurrentTab.value) {
     MessagePlugin.warning(t('settings.index.noConfigPermission'));
     return;
   }
 
   if (!validateSettings()) return;
+  const payload = buildSettingsPayload();
+  if (Object.keys(payload).length === 0) {
+    MessagePlugin.warning(t('settings.index.noConfigPermission'));
+    return;
+  }
   settingsSaving.value = true;
   try {
-    const payload = buildSettingsPayload();
     await Promise.all(Object.entries(payload).map(([group, settings]) => adminApi.settings.save({ group, settings })));
     Object.entries(payload).forEach(([group, settings]) => {
       settingsGroupCache[group] = { ...(settingsGroupCache[group] || {}), ...settings };

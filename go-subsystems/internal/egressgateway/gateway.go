@@ -814,7 +814,21 @@ func (s *Server) executeFetchWithBudget(parentCtx context.Context, req FetchRequ
 	respBody := string(respBytes)
 	respEncoding := ""
 	if !utf8.Valid(respBytes) {
-		respBody = base64.StdEncoding.EncodeToString(respBytes)
+		encoded := base64.StdEncoding.EncodeToString(respBytes)
+		if budget != nil {
+			extraBytes := int64(len(encoded)) - int64(len(respBytes))
+			if extraBytes > 0 && !budget.tryConsume(extraBytes) {
+				bReader.releaseAll()
+				budget.release(headerBytes)
+				s.metrics.IncErrors()
+				return FetchResponse{
+					StatusCode: resp.StatusCode,
+					DurationMS: time.Since(start).Milliseconds(),
+					Error:      fmt.Sprintf("batch response body memory budget exceeded (%d bytes)", budget.limit),
+				}
+			}
+		}
+		respBody = encoded
 		respEncoding = "base64"
 	}
 

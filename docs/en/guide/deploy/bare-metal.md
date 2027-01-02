@@ -1,6 +1,6 @@
 ---
 source: guide/deploy/bare-metal.md
-sourceHash: 343779409309abb24026c70eebebada76ec4de92a07484b61e35f52ad4e57765
+sourceHash: a6486183609c17e41734ab5b0817f4c86688c8e89bb2a43ba9e3afe044dc3e2d
 translatedAt: 2027-01-02
 ---
 
@@ -380,6 +380,9 @@ server {
         return 404;
     }
     location ^~ /api/internal/ {
+        return 404;
+    }
+    location ~* ^/index\.php/api/internal(?:/|$) {
         return 404;
     }
 

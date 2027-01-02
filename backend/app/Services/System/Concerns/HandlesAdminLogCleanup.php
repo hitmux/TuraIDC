@@ -9,6 +9,7 @@ use App\Models\ScheduleRunLog;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 
 trait HandlesAdminLogCleanup
@@ -260,8 +261,15 @@ trait HandlesAdminLogCleanup
 
             $writeLines = static function (array $lines) use ($outHandle): bool {
                 foreach ($lines as $entryLine) {
-                    if (fwrite($outHandle, $entryLine."\n") === false) {
-                        return false;
+                    $chunk = $entryLine."\n";
+                    $length = strlen($chunk);
+                    $offset = 0;
+                    while ($offset < $length) {
+                        $written = fwrite($outHandle, $offset === 0 ? $chunk : substr($chunk, $offset));
+                        if ($written === false || $written === 0) {
+                            return false;
+                        }
+                        $offset += $written;
                     }
                 }
 
@@ -342,6 +350,14 @@ trait HandlesAdminLogCleanup
                     if ($expectedSize !== false && $copied !== false && $copied === $expectedSize) {
                         ftruncate($lockHandle, $copied);
                         fflush($lockHandle);
+                    } else {
+                        Log::error('[日志清理] 活跃日志文件回写字节数不完整，已中止截断', [
+                            'path' => basename($logPath),
+                            'expected_bytes' => $expectedSize,
+                            'copied_bytes' => $copied,
+                        ]);
+                        $taskRemovedCount = 0;
+                        $systemRemovedCount = 0;
                     }
                     fclose($outHandle);
                     $outHandle = null;

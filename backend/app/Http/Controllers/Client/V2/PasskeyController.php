@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Client\V2;
 
+use App\Exceptions\BusinessException;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Auth\V2\Passkey\ClientPasskeyStepUpRequest;
 use App\Http\Requests\Auth\V2\Passkey\PasskeyLoginOptionsRequest;
@@ -11,6 +12,7 @@ use App\Http\Requests\Auth\V2\Passkey\PasskeyLoginRequest;
 use App\Http\Requests\Auth\V2\Passkey\PasskeyRegisterRequest;
 use App\Models\User;
 use App\Models\UserTwoFactor;
+use App\Models\WebAuthnCredential;
 use App\Services\Auth\AuthService;
 use App\Services\Auth\BrowserSessionService;
 use App\Services\Auth\TwoFactor\TwoFactorService;
@@ -115,10 +117,18 @@ final class PasskeyController extends Controller
         ], 'Passkey 已添加');
     }
 
-    /** 删除自己的某个 Passkey（需完成 step-up 核验） */
+    /** 删除自己的某个 Passkey（先核验归属存在，再执行 step-up 核验，避免无效 ID 白白消耗一次性凭据） */
     public function destroy(ClientPasskeyStepUpRequest $request, int $credential): JsonResponse
     {
         $user = $this->currentUser($request);
+
+        $exists = WebAuthnCredential::query()
+            ->forIdentity(UserTwoFactor::TYPE_CLIENT, (int) $user->id)
+            ->whereKey($credential)
+            ->exists();
+        if (! $exists) {
+            throw new BusinessException('Passkey 不存在', 40400, 404);
+        }
 
         $this->authService->verifyClientPasskeyStepUp(
             user: $user,

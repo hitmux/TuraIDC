@@ -127,13 +127,9 @@ final readonly class SettleZeroAmountInvoiceAction
                 || self::asArray($invoice->order->coupon_snapshot) !== []
             ));
 
-        if ($effectiveDiscount->isPositive()) {
+        if ($effectiveDiscount->isPositive() && $hasCouponEvidence) {
             $originalAmount = $this->resolveZeroAmountOriginalPrice($configSnapshot, $pricingSnapshot, $couponSnapshot);
-            if ($originalAmount->isPositive()) {
-                if ($effectiveDiscount->cents() >= $originalAmount->cents()) {
-                    return true;
-                }
-            } elseif ($hasCouponEvidence) {
+            if ($originalAmount->isPositive() && $effectiveDiscount->cents() >= $originalAmount->cents()) {
                 return true;
             }
         }
@@ -250,6 +246,14 @@ final readonly class SettleZeroAmountInvoiceAction
                     throw new BusinessException('当前账单仍需支付，无法按 0 元收口');
                 }
 
+                $order = $lockedInvoice->order;
+                if ($order instanceof Order) {
+                    $orderStatus = OrderStatusEnum::tryFromLegacy($order->status);
+                    if ($orderStatus === null || in_array($orderStatus, [OrderStatusEnum::Cancelled, OrderStatusEnum::Refunded], true)) {
+                        throw new BusinessException('关联订单状态异常，无法按 0 元收口');
+                    }
+                }
+
                 $lockedInvoice->forceFill([
                     'status' => InvoiceStatusEnum::Paid->value,
                     'paid_amount' => $lockedInvoice->amount,
@@ -257,7 +261,6 @@ final readonly class SettleZeroAmountInvoiceAction
                     'trace_id' => $traceId !== '' ? $traceId : $lockedInvoice->trace_id,
                 ])->save();
 
-                $order = $lockedInvoice->order;
                 if ($order instanceof Order) {
                     $orderStatus = OrderStatusEnum::tryFromLegacy($order->status);
                     if ($orderStatus === OrderStatusEnum::Pending && $orderStatus->canTransitionTo(OrderStatusEnum::Paid)) {

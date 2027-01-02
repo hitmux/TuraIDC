@@ -45,6 +45,7 @@ final class SecurityGroupOwnershipBackfillService
 
         $query = DB::table('operation_logs')
             ->select(['id', 'subject_id', 'action', 'context'])
+            ->where('module', 'service')
             ->whereIn('action', [self::ACTION_CREATE, self::ACTION_DELETE])
             ->orderBy('id');
 

@@ -128,7 +128,13 @@ server {
     # 严禁在此处配置 error_page 404，避免吞掉 Laravel JSON 404 响应
 
     # 显式封堵内部子系统控制面（/api/internal/v1/* 仅允许同机 127.0.0.1:8080 回环访问）
+    location = /api/internal {
+        return 404;
+    }
     location ^~ /api/internal/ {
+        return 404;
+    }
+    location ~* ^/index\.php/api/internal(?:/|$) {
         return 404;
     }
 

@@ -1,6 +1,6 @@
 ---
 source: guide/deploy/bare-metal.md
-sourceHash: 343779409309abb24026c70eebebada76ec4de92a07484b61e35f52ad4e57765
+sourceHash: a6486183609c17e41734ab5b0817f4c86688c8e89bb2a43ba9e3afe044dc3e2d
 generated: zh-hk
 ---
 
@@ -383,6 +383,9 @@ server {
     location ^~ /api/internal/ {
         return 404;
     }
+    location ~* ^/index\.php/api/internal(?:/|$) {
+        return 404;
+    }
 
     # VNC WebSocket 仅由 API 站点转发到内部 Relay
     location ^~ /ws/vnc {
@@ -458,9 +461,9 @@ server {
     }
 }
 
-# 本機迴環專用內部控制面監聽區塊（供同機 Go 邊車 turaidc-edge 呼叫 /api/internal/v1/*；
+# 本機迴環專用內部控制面監聽塊（供同機 Go 邊車 turaidc-edge 調用 /api/internal/v1/*；
 # 倒置 WAF 迴環模式下因 127.0.0.1:8080 承接來自 SafeLine :10080 的公網回源流量，故使用獨立埠 127.0.0.1:8089
-# 與公網鏈路物理隔離；獨立 TLS 模式下對應 deploy/nginx/backend-api.conf.example 底部的 127.0.0.1:8080 監聽區塊）
+# 與公網鏈路物理隔離；獨立 TLS 模式下對應 deploy/nginx/backend-api.conf.example 底部的 127.0.0.1:8080 監聽塊）
 server {
     listen 127.0.0.1:8089;
     server_name 127.0.0.1 localhost api.example.com;

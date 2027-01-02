@@ -184,11 +184,15 @@ final class PluginsIoSsrfRemediationUnitTest extends TestCase
         $this->assertSame("hhh\n& 客服\n已处理", TextSanitizer::cleanHtml('<p>hhh</p><p>&amp; 客服</p><script>alert(1)</script>已处理', true));
         $this->assertSame('AT&T 普通文本', TextSanitizer::clean('AT&T 普通文本'));
 
-        $urlWithDeepEntity = 'https://cloud.hitmux.com/callback?state=1&nonce=2&code=3 &amp;amp;amp;amp;lt;img src=x&amp;amp;amp;amp;gt; &l&#99999999t;script&g&#99999999t;';
+        $urlWithDeepEntity = 'https://cloud.hitmux.com/callback?state=1&nonce=2&code=3&lt_id=4&lt=2&gt=3 &amp;amp;amp;amp;lt;img src=x&amp;amp;amp;amp;gt; &l&#99999999t;script&g&#99999999t;';
         $cleanedUrlText = TextSanitizer::clean($urlWithDeepEntity);
-        $this->assertStringContainsString('https://cloud.hitmux.com/callback?state=1&nonce=2&code=3', $cleanedUrlText);
+        $this->assertStringContainsString('https://cloud.hitmux.com/callback?state=1&nonce=2&code=3&lt_id=4&lt=2&gt=3', $cleanedUrlText);
         $this->assertStringNotContainsString('<', $cleanedUrlText);
         $this->assertStringNotContainsString('<', html_entity_decode($cleanedUrlText, ENT_QUOTES | ENT_HTML5, 'UTF-8'));
+
+        // SEC-044: single / daily 日志通道必须开启文件锁以配合同 inode copy-truncate
+        $this->assertTrue((bool) config('logging.channels.single.locking'));
+        $this->assertTrue((bool) config('logging.channels.daily.locking'));
     }
 
     // ── SEC-018: RichHtmlSanitizer ────────────────────────────────────────
