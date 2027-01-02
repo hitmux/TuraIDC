@@ -10,6 +10,7 @@ use App\Models\User;
 use App\Models\UserTwoFactor;
 use App\Models\WebAuthnCredential;
 use App\Support\AccountIdentifier;
+use App\Support\DatabaseSchema;
 use App\Support\SecretLogData;
 use Illuminate\Contracts\Cache\LockProvider;
 use Illuminate\Support\Facades\Cache;
@@ -37,6 +38,9 @@ class WebAuthnService
 {
     /** challenge 缓存时长（秒） */
     private const CHALLENGE_TTL_SECONDS = 300;
+
+    /** Passkey Step-Up 一次性证明缓存时长（秒） */
+    private const STEP_UP_PROOF_TTL_SECONDS = 300;
 
     /** 与 2FA / OAuth PKCE 保持一致，落到 redis_volatile 防止业务缓存清理误伤 */
     private const CHALLENGE_STORE = 'redis_volatile';
@@ -217,7 +221,7 @@ class WebAuthnService
             throw new BusinessException('该账号未绑定 Passkey', 42200, 422);
         }
 
-        if ((int) $user->status !== 1) {
+        if ((int) $user->status !== 1 || ($user instanceof User && $user->trashed())) {
             throw new BusinessException('该账号未绑定 Passkey', 42200, 422);
         }
 
@@ -259,13 +263,157 @@ class WebAuthnService
      */
     public function verifyLogin(string $userType, array $payload, ?string $userAgent = null): WebAuthnCredential
     {
+        return $this->verifyAssertion($userType, 'login', null, $payload, $userAgent);
+    }
+
+    /**
+     * 下发已有 Passkey 的 Step-Up 校验挑战（用于无密码 / 纯 OAuth 用户新增或删除备用 Passkey）。
+     *
+     * 使用独立 purpose='step_up'，与 login / register 挑战完全隔离，杜绝跨意图重放。
+     *
+     * @return array{publicKey: array<string, mixed>, challenge_token: string}
+     */
+    public function createStepUpOptions(string $userType, int $userId, ?string $userAgent = null): array
+    {
+        $rpId = $this->resolveRpId($userType);
+        $credentials = WebAuthnCredential::query()->forIdentity($userType, $userId)->get();
+
+        if ($credentials->isEmpty()) {
+            throw new BusinessException('该账号未绑定 Passkey', 42200, 422);
+        }
+
+        $webAuthn = $this->makeWebAuthn($rpId);
+        $args = $webAuthn->getGetArgs(
+            $credentials->map(fn (WebAuthnCredential $credential) => $this->decodeBase64Url((string) $credential->credential_id))
+                ->filter()
+                ->values()
+                ->all(),
+            self::AUTHENTICATOR_TIMEOUT_SECONDS,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+        );
+
+        return [
+            'publicKey' => $args->publicKey,
+            'challenge_token' => $this->storeChallenge(
+                challenge: $webAuthn->getChallenge(),
+                purpose: 'step_up',
+                userType: $userType,
+                userId: $userId,
+                rpId: $rpId,
+                userAgent: $userAgent,
+            ),
+        ];
+    }
+
+    /**
+     * 校验用于安全操作 Step-Up 的 Passkey assertion（强制绑定当前身份与 purpose='step_up'）。
+     *
+     * @param  array<string, mixed>  $payload
+     */
+    public function verifyStepUpAssertion(
+        string $userType,
+        int $userId,
+        array $payload,
+        ?string $userAgent = null,
+    ): WebAuthnCredential {
+        return $this->verifyAssertion($userType, 'step_up', $userId, $payload, $userAgent);
+    }
+
+    /**
+     * 签发短时一次性 Passkey Step-Up 证明令牌（例如 Passkey 登录或 Step-Up 断言通过后签发，
+     * 供紧随其后的 Passkey 新增/删除操作消费，避免无密码用户死锁）。
+     */
+    public function issueStepUpProof(string $userType, int $userId, ?string $userAgent = null): string
+    {
+        $token = Str::random(48);
+        $uaHash = $this->hashUserAgent($userAgent);
+
+        Cache::store(self::CHALLENGE_STORE)->put(
+            $this->stepUpProofCacheKey($token),
+            [
+                'user_type' => $userType,
+                'user_id' => $userId,
+                'ua_hash' => $uaHash !== '' ? $uaHash : null,
+            ],
+            self::STEP_UP_PROOF_TTL_SECONDS,
+        );
+
+        return $token;
+    }
+
+    /**
+     * 原子消费一次性 Passkey Step-Up 证明令牌，校验身份与 UA 绑定。
+     */
+    public function consumeStepUpProof(
+        string $userType,
+        int $userId,
+        string $token,
+        ?string $userAgent = null,
+    ): void {
+        $token = trim($token);
+        if ($token === '') {
+            throw new BusinessException('缺少安全验证凭证，请重试', 42200, 422);
+        }
+
+        $key = $this->stepUpProofCacheKey($token);
+        $cache = Cache::store(self::CHALLENGE_STORE);
+        $store = $cache->getStore();
+        if (! $store instanceof LockProvider) {
+            throw new BusinessException('验证会话并发锁不可用，请稍后重试', 50000, 500);
+        }
+
+        $cached = $store->lock($key.':consume', 10)->get(static fn () => $cache->pull($key));
+        if (! is_array($cached)
+            || (string) ($cached['user_type'] ?? '') !== $userType
+            || (int) ($cached['user_id'] ?? 0) !== $userId) {
+            throw new BusinessException('安全验证凭证已过期，请重新验证', 41000, 410);
+        }
+
+        $issuedUaHash = trim((string) ($cached['ua_hash'] ?? ''));
+        if ($issuedUaHash !== '') {
+            $currentUaHash = $this->hashUserAgent($userAgent);
+            if ($currentUaHash === '' || ! hash_equals($issuedUaHash, $currentUaHash)) {
+                throw new BusinessException('安全验证凭证已过期，请重新验证', 41000, 410);
+            }
+        }
+    }
+
+    /**
+     * 物理撤销指定身份名下的全部 Passkey 凭证，返回删除条数。
+     */
+    public function revokeAllCredentials(string $userType, int $userId): int
+    {
+        if (! DatabaseSchema::hasTable('webauthn_credentials')) {
+            return 0;
+        }
+
+        return (int) WebAuthnCredential::query()
+            ->forIdentity($userType, $userId)
+            ->delete();
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     */
+    private function verifyAssertion(
+        string $userType,
+        string $expectedPurpose,
+        ?int $expectedUserId,
+        array $payload,
+        ?string $userAgent = null,
+    ): WebAuthnCredential {
         $rpId = $this->resolveRpId($userType);
 
         $consumed = $this->consumeChallenge(
             token: (string) ($payload['challenge_token'] ?? ''),
-            expectedPurpose: 'login',
+            expectedPurpose: $expectedPurpose,
             expectedUserType: $userType,
-            expectedUserId: null,
+            expectedUserId: $expectedUserId,
             expectedRpId: $rpId,
             userAgent: $userAgent,
         );
@@ -302,7 +450,7 @@ class WebAuthnService
                     true,
                 );
             } catch (\Throwable $exception) {
-                Log::warning('Passkey 登录校验失败', SecretLogData::sanitize([
+                Log::warning('Passkey 断言校验失败', SecretLogData::sanitize([
                     'user_type' => $userType,
                     'user_id' => $resolvedUserId,
                     'exception' => $exception,
@@ -640,6 +788,11 @@ class WebAuthnService
     private function challengeCacheKey(string $token): string
     {
         return 'webauthn:challenge:'.hash('sha256', $token);
+    }
+
+    private function stepUpProofCacheKey(string $token): string
+    {
+        return 'webauthn:step_up_proof:'.hash('sha256', $token);
     }
 
     private function normalizeAaguid(mixed $raw): ?string

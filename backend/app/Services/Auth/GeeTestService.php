@@ -156,8 +156,13 @@ JS;
             return ['ok' => false, 'message' => '请先完成行为验证'];
         }
 
-        // 服务端元数据字段始终由服务端覆写或清除，防止客户端在 captcha 载荷中伪造 _scene / _purpose 降级验证策略。
-        unset($payload['_scene'], $payload['_purpose']);
+        // 剥离客户端传入的全部 `_` 前缀内部保留键，再由服务端统一注入可信元数据，
+        // 防止客户端伪造 _client_ip / _scene / _purpose / _expected_action 等内部控制键绕过或降级验证策略。
+        $payload = array_filter(
+            $payload,
+            static fn (int|string $key): bool => ! is_string($key) || ! str_starts_with($key, '_'),
+            ARRAY_FILTER_USE_KEY
+        );
         $payload['_client_ip'] = trim((string) ($clientIp ?? ''));
         if ($scene !== null && trim($scene) !== '') {
             $payload['_scene'] = trim($scene);

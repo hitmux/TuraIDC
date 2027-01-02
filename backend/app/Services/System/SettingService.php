@@ -26,6 +26,108 @@ class SettingService
     /** 安全准入策略（邮箱后缀白名单 / 别名拦截等）所用设置分组 */
     public const SECURITY_ACCESS_GROUP = 'security';
 
+    public const GENERIC_OPERATION_READ = 'read';
+
+    public const GENERIC_OPERATION_WRITE = 'write';
+
+    public const GENERIC_OPERATION_SECRET = 'secret';
+
+    /**
+     * 已有专用控制器与独立权限边界的配置分组：
+     * 禁止经由通用 /v2/admin/settings（列表/保存/密钥读取）访问，防止权限绕过。
+     *
+     * @var list<string>
+     */
+    public const DEDICATED_SETTING_GROUPS = [
+        'ticket_upstream',
+        'ticket_pre_reply',
+        'open_api',
+        'ai',
+    ];
+
+    /**
+     * 通用 /v2/admin/settings 接口允许访问的分组与对应域权限映射（fail-closed：未登记分组一律 403）。
+     *
+     * @var array<string, array{read: string, write: string, secret: string}>
+     */
+    public const GROUP_PERMISSION_MAP = [
+        'basic' => [
+            self::GENERIC_OPERATION_READ => AdminPermissions::SETTINGS_VIEW,
+            self::GENERIC_OPERATION_WRITE => AdminPermissions::SETTINGS_MANAGE,
+            self::GENERIC_OPERATION_SECRET => AdminPermissions::SETTINGS_SECRET_REVEAL,
+        ],
+        'system' => [
+            self::GENERIC_OPERATION_READ => AdminPermissions::SETTINGS_VIEW,
+            self::GENERIC_OPERATION_WRITE => AdminPermissions::SETTINGS_MANAGE,
+            self::GENERIC_OPERATION_SECRET => AdminPermissions::SETTINGS_SECRET_REVEAL,
+        ],
+        'notification' => [
+            self::GENERIC_OPERATION_READ => AdminPermissions::SETTINGS_VIEW,
+            self::GENERIC_OPERATION_WRITE => AdminPermissions::SETTINGS_MANAGE,
+            self::GENERIC_OPERATION_SECRET => AdminPermissions::SETTINGS_SECRET_REVEAL,
+        ],
+        'automation' => [
+            self::GENERIC_OPERATION_READ => AdminPermissions::SETTINGS_VIEW,
+            self::GENERIC_OPERATION_WRITE => AdminPermissions::SETTINGS_MANAGE,
+            self::GENERIC_OPERATION_SECRET => AdminPermissions::SETTINGS_SECRET_REVEAL,
+        ],
+        'account' => [
+            self::GENERIC_OPERATION_READ => AdminPermissions::SETTINGS_VIEW,
+            self::GENERIC_OPERATION_WRITE => AdminPermissions::SETTINGS_MANAGE,
+            self::GENERIC_OPERATION_SECRET => AdminPermissions::SETTINGS_SECRET_REVEAL,
+        ],
+        'referral' => [
+            self::GENERIC_OPERATION_READ => AdminPermissions::SETTINGS_VIEW,
+            self::GENERIC_OPERATION_WRITE => AdminPermissions::SETTINGS_MANAGE,
+            self::GENERIC_OPERATION_SECRET => AdminPermissions::SETTINGS_SECRET_REVEAL,
+        ],
+        'finance' => [
+            self::GENERIC_OPERATION_READ => AdminPermissions::SETTINGS_VIEW,
+            self::GENERIC_OPERATION_WRITE => AdminPermissions::SETTINGS_MANAGE,
+            self::GENERIC_OPERATION_SECRET => AdminPermissions::SETTINGS_SECRET_REVEAL,
+        ],
+        'security' => [
+            self::GENERIC_OPERATION_READ => AdminPermissions::SETTINGS_VIEW,
+            self::GENERIC_OPERATION_WRITE => AdminPermissions::SETTINGS_MANAGE,
+            self::GENERIC_OPERATION_SECRET => AdminPermissions::SETTINGS_SECRET_REVEAL,
+        ],
+        'log_archive' => [
+            self::GENERIC_OPERATION_READ => AdminPermissions::SETTINGS_VIEW,
+            self::GENERIC_OPERATION_WRITE => AdminPermissions::SETTINGS_MANAGE,
+            self::GENERIC_OPERATION_SECRET => AdminPermissions::SETTINGS_SECRET_REVEAL,
+        ],
+        'home_hero' => [
+            self::GENERIC_OPERATION_READ => AdminPermissions::SETTINGS_VIEW,
+            self::GENERIC_OPERATION_WRITE => AdminPermissions::SETTINGS_MANAGE,
+            self::GENERIC_OPERATION_SECRET => AdminPermissions::SETTINGS_SECRET_REVEAL,
+        ],
+        'traffic_package' => [
+            self::GENERIC_OPERATION_READ => AdminPermissions::SETTINGS_VIEW,
+            self::GENERIC_OPERATION_WRITE => AdminPermissions::SETTINGS_MANAGE,
+            self::GENERIC_OPERATION_SECRET => AdminPermissions::SETTINGS_SECRET_REVEAL,
+        ],
+        'traffic_package_catalog' => [
+            self::GENERIC_OPERATION_READ => AdminPermissions::PRODUCT_LIST,
+            self::GENERIC_OPERATION_WRITE => AdminPermissions::PRODUCT_MANAGE,
+            self::GENERIC_OPERATION_SECRET => AdminPermissions::SETTINGS_SECRET_REVEAL,
+        ],
+        'product' => [
+            self::GENERIC_OPERATION_READ => AdminPermissions::PRODUCT_LIST,
+            self::GENERIC_OPERATION_WRITE => AdminPermissions::PRODUCT_MANAGE,
+            self::GENERIC_OPERATION_SECRET => AdminPermissions::SETTINGS_SECRET_REVEAL,
+        ],
+        'product_display' => [
+            self::GENERIC_OPERATION_READ => AdminPermissions::SETTINGS_VIEW,
+            self::GENERIC_OPERATION_WRITE => AdminPermissions::SETTINGS_MANAGE,
+            self::GENERIC_OPERATION_SECRET => AdminPermissions::SETTINGS_SECRET_REVEAL,
+        ],
+        'content' => [
+            self::GENERIC_OPERATION_READ => AdminPermissions::CONTENT_LIST,
+            self::GENERIC_OPERATION_WRITE => AdminPermissions::CONTENT_MANAGE,
+            self::GENERIC_OPERATION_SECRET => AdminPermissions::SETTINGS_SECRET_REVEAL,
+        ],
+    ];
+
     public const REFERRAL_COOKIE_TTL_KEY = 'cookie_ttl_days';
 
     public const DEFAULT_REFERRAL_COOKIE_TTL_DAYS = 30;
@@ -343,8 +445,44 @@ class SettingService
         ];
     }
 
+    /**
+     * 校验当前管理员是否允许通过通用 /v2/admin/settings 接口访问或修改指定配置分组。
+     *
+     * 规则：
+     * 1. 专用控制器分组（DEDICATED_SETTING_GROUPS）一律 403 拒绝；
+     * 2. 未在 GROUP_PERMISSION_MAP 登记的未知分组一律 403 fail-closed；
+     * 3. 命中白名单分组时，必须持有对应域权限（超级管理员 * 自动放行）。
+     */
+    public function assertGenericGroupAuthorized(string $group, string $operation, ?AdminUser $operator): void
+    {
+        $normalizedGroup = strtolower(trim($group));
+
+        if ($this->isDedicatedSettingGroup($normalizedGroup)) {
+            throw new BusinessException('该配置分组已有专用管理接口，禁止通过通用配置接口访问', 40300, 403);
+        }
+
+        $policy = self::GROUP_PERMISSION_MAP[$normalizedGroup] ?? null;
+        if ($policy === null) {
+            throw new BusinessException('不允许通过通用配置接口访问该配置分组', 40300, 403);
+        }
+
+        $requiredPermission = $policy[$operation] ?? null;
+        if ($requiredPermission === null || ! $operator instanceof AdminUser || ! $operator->hasPermission($requiredPermission)) {
+            throw new BusinessException('当前账号无权操作该配置分组', 40300, 403);
+        }
+    }
+
+    public function isDedicatedSettingGroup(string $group): bool
+    {
+        return in_array(strtolower(trim($group)), self::DEDICATED_SETTING_GROUPS, true);
+    }
+
     public function getGroupSettings(string $group): Collection
     {
+        if ($this->isDedicatedSettingGroup($group)) {
+            throw new BusinessException('该配置分组已有专用管理接口，禁止通过通用配置接口访问', 40300, 403);
+        }
+
         if ($this->isPluginOwnedSettingGroup($group)) {
             return collect();
         }
@@ -396,6 +534,15 @@ class SettingService
         $normalizedGroup = strtolower(trim($group));
         if ($normalizedGroup === '' || $group !== $normalizedGroup) {
             throw ValidationException::withMessages(['group' => '配置分组仅允许规范小写且不能包含前后空白']);
+        }
+
+        if ($this->isDedicatedSettingGroup($normalizedGroup)) {
+            throw new BusinessException('该配置分组已有专用管理接口，禁止通过通用配置接口访问', 40300, 403);
+        }
+
+        if (is_array($auditContext) && array_key_exists('operator', $auditContext)) {
+            $operator = $auditContext['operator'] instanceof AdminUser ? $auditContext['operator'] : null;
+            $this->assertGenericGroupAuthorized($normalizedGroup, self::GENERIC_OPERATION_WRITE, $operator);
         }
 
         if ($this->isPluginOwnedSettingGroup($normalizedGroup)) {
@@ -516,6 +663,9 @@ class SettingService
     {
         $settingKey = trim($key);
         $settingGroup = trim($group);
+        if ($this->isDedicatedSettingGroup($settingGroup)) {
+            throw new BusinessException('该配置分组已有专用管理接口，禁止通过通用配置接口访问', 40300, 403);
+        }
         if ($settingKey === '' || $this->isPluginSettingKey($settingGroup, $settingKey) || ! Setting::isSensitiveKey($settingKey)) {
             throw new BusinessException('敏感配置不存在', 42200);
         }
@@ -809,18 +959,7 @@ class SettingService
 
     public function saveTrafficPackageCatalog(array $items): void
     {
-        $normalized = collect($items)
-            ->filter(fn ($item) => is_array($item))
-            ->map(fn (array $item) => $this->normalizeTrafficPackageCatalogItem($item))
-            ->filter(fn (array $item) => (int) $item['category_id'] > 0 && (int) $item['target_value'] > 0)
-            ->sortBy([
-                ['product_type', 'asc'],
-                ['category_id', 'asc'],
-                ['sort_order', 'asc'],
-                ['target_value', 'asc'],
-            ])
-            ->values()
-            ->all();
+        $normalized = $this->validateAndNormalizeTrafficPackageCatalogItems($items);
 
         Setting::setValue(
             'traffic_package_catalog',
@@ -935,6 +1074,7 @@ class SettingService
         $this->validateLogArchiveSettings($group, $settings);
         $this->validateSecurityAccessSettings($group, $settings);
         $this->validateReferralCookieTtl($group, $settings);
+        $settings = $this->prepareTrafficPackageCatalogSettings($group, $settings);
         $settings = $this->prepareAccountPolicySettings($group, $settings);
 
         return $settings;
@@ -1272,6 +1412,8 @@ class SettingService
                 : $targetValue.'G';
         }
 
+        $requestedEnabled = in_array($item['enabled'] ?? 1, [true, 1, '1', 'true', 'on'], true);
+
         return [
             'category_id' => $categoryId,
             'product_type' => trim((string) ($item['product_type'] ?? '')),
@@ -1287,8 +1429,82 @@ class SettingService
             'markup_type' => $markupType,
             'markup_value' => $markupValue,
             'price' => $price,
-            'enabled' => in_array($item['enabled'] ?? 1, [true, 1, '1', 'true', 'on'], true) ? 1 : 0,
+            // 防御兜底：售价 <= 0 的历史或异常记录一律强制停用，阻断零元购流量包
+            'enabled' => ($requestedEnabled && $priceValue > 0) ? 1 : 0,
             'sort_order' => $sortOrder,
         ];
+    }
+
+    /**
+     * 校验并规范化流量包目录：已启用的档位严禁出现 price <= 0。
+     *
+     * @param  array<int, mixed>  $items
+     * @return list<array<string, mixed>>
+     */
+    private function validateAndNormalizeTrafficPackageCatalogItems(array $items): array
+    {
+        $normalized = [];
+        foreach ($items as $rawItem) {
+            if (! is_array($rawItem)) {
+                continue;
+            }
+
+            $requestedEnabled = in_array($rawItem['enabled'] ?? 1, [true, 1, '1', 'true', 'on'], true);
+            $item = $this->normalizeTrafficPackageCatalogItem($rawItem);
+            if ((int) $item['category_id'] <= 0 || (int) $item['target_value'] <= 0) {
+                continue;
+            }
+
+            if ($requestedEnabled && (float) $item['price'] <= 0) {
+                throw new BusinessException('已启用的流量包售价必须大于 0', 42200, 422);
+            }
+
+            $normalized[] = $item;
+        }
+
+        return collect($normalized)
+            ->sortBy([
+                ['product_type', 'asc'],
+                ['category_id', 'asc'],
+                ['sort_order', 'asc'],
+                ['target_value', 'asc'],
+            ])
+            ->values()
+            ->all();
+    }
+
+    /**
+     * 经通用设置接口保存 traffic_package_catalog.items 时复用同一校验逻辑，阻断零元流量包绕过落库。
+     *
+     * @param  array<string, mixed>  $settings
+     * @return array<string, mixed>
+     */
+    private function prepareTrafficPackageCatalogSettings(string $group, array $settings): array
+    {
+        if (trim($group) !== 'traffic_package_catalog' || ! array_key_exists('items', $settings)) {
+            return $settings;
+        }
+
+        $rawItems = $settings['items'];
+        if (is_string($rawItems)) {
+            $trimmed = trim($rawItems);
+            if ($trimmed === '') {
+                $decoded = [];
+            } else {
+                $decoded = json_decode($trimmed, true);
+                if (! is_array($decoded)) {
+                    throw new BusinessException('流量包目录格式无效', 42200, 422);
+                }
+            }
+        } elseif (is_array($rawItems)) {
+            $decoded = $rawItems;
+        } else {
+            throw new BusinessException('流量包目录格式无效', 42200, 422);
+        }
+
+        $normalized = $this->validateAndNormalizeTrafficPackageCatalogItems($decoded);
+        $settings['items'] = json_encode($normalized, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+
+        return $settings;
     }
 }

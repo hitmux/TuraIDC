@@ -457,7 +457,8 @@ class IntegrationPluginService
             ];
         }
 
-        $result = $this->geeTestService->verify($payload);
+        $clientIp = app()->bound('request') ? (string) request()->ip() : null;
+        $result = $this->geeTestService->verify($payload, $clientIp, 'admin_captcha_test');
         $ok = (bool) ($result['ok'] ?? false);
         if (! $ok) {
             return [

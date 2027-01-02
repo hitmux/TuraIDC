@@ -235,7 +235,8 @@ class TurnstileCaptchaService
             return $this->failure($action, '行为验证参数不完整');
         }
 
-        $clientIp = $this->stringFrom($payload, ['_client_ip', 'client_ip', 'ip']);
+        // 仅信任服务端注入的 _client_ip，禁止回退读取客户端可伪造的 client_ip / ip 字段
+        $clientIp = $this->stringFrom($payload, ['_client_ip']);
         $scene = $this->stringFrom($payload, ['_scene']);
         $purpose = $this->stringFrom($payload, ['_purpose']);
         $useRegisterWidget = $this->shouldUseRegisterWidget($config, $scene, $purpose);
@@ -307,6 +308,23 @@ class TurnstileCaptchaService
             if ($expectedAction !== '' && $returnedAction !== $expectedAction) {
                 Log::info('[captcha:turnstile] siteverify action mismatch', [
                     'expected_action' => $expectedAction,
+                    'returned_action' => $returnedAction,
+                ]);
+
+                return $this->failure($action, '行为验证场景不匹配，请重新验证', [
+                    'verified' => false,
+                    'error_codes' => ['action-mismatch'],
+                ]);
+            }
+
+            // 防止将高权限门禁专用 action（client_console / admin_console）的 Turnstile token 跨场景重放至登录/注册等入口
+            if ($expectedAction === ''
+                && $scene !== ''
+                && $returnedAction !== ''
+                && in_array($returnedAction, ['client_console', 'admin_console'], true)
+                && $returnedAction !== $scene) {
+                Log::info('[captcha:turnstile] siteverify gate token replayed on different scene', [
+                    'scene' => $scene,
                     'returned_action' => $returnedAction,
                 ]);
 

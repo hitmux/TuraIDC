@@ -11,9 +11,11 @@ use App\Jobs\SendClientLoginFailureEmailAlertJob;
 use App\Models\AdminUser;
 use App\Models\User;
 use App\Models\UserTwoFactor;
+use App\Models\WebAuthnCredential;
 use App\Services\Auth\Contracts\TwoFactorAuthenticator;
 use App\Services\Auth\TwoFactor\LoginChallengeService;
 use App\Services\Auth\TwoFactor\TwoFactorService;
+use App\Services\Auth\WebAuthn\WebAuthnService;
 use App\Services\OpenApi\ApiAccessService;
 use App\Services\Referral\ReferralService;
 use App\Services\Security\EmailPolicyService;
@@ -38,6 +40,12 @@ class AuthService
     private const ADMIN_LOGIN_AS_CODE_TTL_SECONDS = 120;
 
     private const ADMIN_LOGIN_MAX_FAILED_ATTEMPTS = 5;
+
+    /** 账号级全局锁定阈值：仅当来自多 IP 轮换攻击时才生效，防止单 IP 恶意锁死管理员账号 */
+    private const ADMIN_LOGIN_GLOBAL_MAX_FAILED_ATTEMPTS = 10;
+
+    /** 触发管理员账号级全局锁定所需的最少不同失败来源 IP 数 */
+    private const ADMIN_LOGIN_GLOBAL_MIN_IPS = 3;
 
     private const ADMIN_LOGIN_FAILED_WINDOW_SECONDS = 1800;
 
@@ -594,13 +602,14 @@ class AuthService
         }
 
         $account = AccountIdentifier::normalizeAccount((string) $data['account']);
-        $email = AccountIdentifier::normalizeOptionalEmail((string) ($data['email'] ?? ''));
-        $phone = AccountIdentifier::normalizeOptionalPhone((string) ($data['phone'] ?? ''));
 
+        // 仅写入通过本次验证码核验的主联系方式，显式丢弃未核验的附带手机/邮箱，防止未验证联系方式被绑定入库
         if ($accountType === 'email') {
             $email = $account;
+            $phone = null;
         } else {
             $phone = $account;
+            $email = null;
         }
 
         $gmailLock = null;
@@ -797,6 +806,12 @@ class AuthService
                 'password' => $password,
             ]);
             $lockedUser->tokens()->delete();
+            // 忘记密码重置属于高危账户恢复动作：同步物理撤销全部 Passkey，阻断旧设备免密重入
+            if (DatabaseSchema::hasTable('webauthn_credentials')) {
+                WebAuthnCredential::query()
+                    ->forIdentity(UserTwoFactor::TYPE_CLIENT, (int) $lockedUser->id)
+                    ->delete();
+            }
             $this->persistTwoFactorRecoveryCooldown((int) $lockedUser->id);
             app(VerificationCodeService::class)->invalidateLoginCodes(
                 (int) $lockedUser->id,
@@ -1063,6 +1078,125 @@ class AuthService
         throw new BusinessException('请先设置登录密码后再绑定手机号或邮箱', 42200, 422);
     }
 
+    /**
+     * 校验客户端 Passkey 敏感操作（注册挑战下发 / 删除凭证）的 Step-Up 身份核验。
+     *
+     * 支持以下任一强因子，避免无密码 / 纯 OAuth 用户新增或删除备用 Passkey 时死锁：
+     * 1. 已有 Passkey 的 WebAuthn assertion（passkey_assertion）或一次性 Passkey Step-Up 证明（step_up_token）；
+     * 2. 当前登录密码（开启 2FA 时叠加校验 TOTP / 恢复码）；
+     * 3. 已绑定邮箱或手机验证码（开启 2FA 时叠加校验 TOTP / 恢复码）；
+     * 4. 已开启 2FA 时的 TOTP 验证码或恢复码。
+     *
+     * @param  array<string, mixed>  $payload
+     */
+    public function verifyClientPasskeyStepUp(
+        User $user,
+        #[\SensitiveParameter] array $payload,
+        string $ip,
+        ?string $userAgent = null,
+        ?TwoFactorService $twoFactorService = null,
+        ?WebAuthnService $webAuthnService = null,
+    ): void {
+        $userId = (int) $user->id;
+        $twoFactor = $twoFactorService
+            ?? ($this->twoFactorAuthenticator instanceof TwoFactorService
+                ? $this->twoFactorAuthenticator
+                : app(TwoFactorService::class));
+        $webAuthn = $webAuthnService ?? app(WebAuthnService::class);
+
+        $assertion = is_array($payload['passkey_assertion'] ?? null) ? $payload['passkey_assertion'] : null;
+        if ($assertion !== null && trim((string) ($assertion['challenge_token'] ?? '')) !== '') {
+            $webAuthn->verifyStepUpAssertion(UserTwoFactor::TYPE_CLIENT, $userId, $assertion, $userAgent);
+
+            return;
+        }
+
+        $stepUpToken = trim((string) ($payload['step_up_token'] ?? ''));
+        if ($stepUpToken !== '') {
+            $webAuthn->consumeStepUpProof(UserTwoFactor::TYPE_CLIENT, $userId, $stepUpToken, $userAgent);
+
+            return;
+        }
+
+        $password = (string) ($payload['password'] ?? '');
+        $code = isset($payload['code']) && trim((string) $payload['code']) !== ''
+            ? trim((string) $payload['code'])
+            : null;
+        $recoveryCode = isset($payload['recovery_code']) && trim((string) $payload['recovery_code']) !== ''
+            ? trim((string) $payload['recovery_code'])
+            : null;
+
+        if (trim($password) !== '') {
+            $twoFactor->verifyStepUp(
+                userType: UserTwoFactor::TYPE_CLIENT,
+                userId: $userId,
+                password: $password,
+                code: $code,
+                recoveryCode: $recoveryCode,
+                ip: $ip,
+                requireSecondFactorOnlyWhenEnabled: true,
+            );
+
+            return;
+        }
+
+        $twoFactorEnabled = $this->twoFactorAuthenticator->enabledFor(UserTwoFactor::TYPE_CLIENT, $userId);
+        $emailCode = trim((string) ($payload['email_code'] ?? ''));
+        $phoneCode = trim((string) ($payload['phone_code'] ?? ''));
+
+        if ($emailCode !== '') {
+            $boundEmail = trim((string) ($user->email ?? ''));
+            if ($boundEmail === '') {
+                throw new BusinessException('当前账号未绑定邮箱，无法使用邮箱验证码核验', 42200, 422);
+            }
+
+            $codeService = app(VerificationCodeService::class);
+            $verified = $codeService->verifyEmailCode($userId, $boundEmail, $emailCode, 'passkey_step_up')
+                || $codeService->verifyEmailCode($userId, $boundEmail, $emailCode, 'verify_bound_email');
+            if (! $verified) {
+                throw new BusinessException('邮箱验证码错误或已过期', 42200, 422);
+            }
+
+            if ($twoFactorEnabled) {
+                $twoFactor->verifySecondFactorStepUp(UserTwoFactor::TYPE_CLIENT, $userId, $code, $recoveryCode, $ip);
+            }
+
+            return;
+        }
+
+        if ($phoneCode !== '') {
+            $boundPhone = trim((string) ($user->phone ?? ''));
+            if ($boundPhone === '') {
+                throw new BusinessException('当前账号未绑定手机号，无法使用短信验证码核验', 42200, 422);
+            }
+
+            $codeService = app(VerificationCodeService::class);
+            $verified = $codeService->verifyPhoneCode($userId, $boundPhone, $phoneCode, 'passkey_step_up')
+                || $codeService->verifyPhoneCode($userId, $boundPhone, $phoneCode, 'verify_bound_phone');
+            if (! $verified) {
+                throw new BusinessException('短信验证码错误或已过期', 42200, 422);
+            }
+
+            if ($twoFactorEnabled) {
+                $twoFactor->verifySecondFactorStepUp(UserTwoFactor::TYPE_CLIENT, $userId, $code, $recoveryCode, $ip);
+            }
+
+            return;
+        }
+
+        if ($code !== null || $recoveryCode !== null) {
+            if (! $twoFactorEnabled) {
+                throw new BusinessException('当前账号未开启两步验证，请使用登录密码、已绑定联系方式验证码或已有 Passkey 完成验证', 42200, 422);
+            }
+
+            $twoFactor->verifySecondFactorStepUp(UserTwoFactor::TYPE_CLIENT, $userId, $code, $recoveryCode, $ip);
+
+            return;
+        }
+
+        throw new BusinessException('请先完成安全身份验证（登录密码、两步验证码、已绑定联系方式验证码或已有 Passkey）', 42200, 422);
+    }
+
     public function updateClientProfile(User $user, array $data, array $context = []): User
     {
         $nickname = TextSanitizer::clean((string) ($data['nickname'] ?? ''));
@@ -1281,10 +1415,16 @@ class AuthService
         return $freshUser;
     }
 
-    public function updateClientPassword(User $user, #[\SensitiveParameter] string $oldPassword, #[\SensitiveParameter] string $newPassword, array $context = []): void
-    {
+    public function updateClientPassword(
+        User $user,
+        #[\SensitiveParameter] string $oldPassword,
+        #[\SensitiveParameter] string $newPassword,
+        array $context = [],
+        bool $revokePasskeys = false,
+    ): void {
         $ip = $this->resolveContextIpAddress($context) ?? '';
         $lockAccount = AccountIdentifier::normalizeAccount((string) ($user->email ?: ($user->phone ?: 'user#'.$user->id)));
+        $shouldRevokePasskeys = $revokePasskeys || (bool) ($context['revoke_passkeys'] ?? false);
 
         if ($this->loginRiskControlService->isLoginLocked(
             $lockAccount,
@@ -1297,7 +1437,7 @@ class AuthService
         }
 
         try {
-            DB::transaction(function () use ($user, $oldPassword, $newPassword, $context): void {
+            DB::transaction(function () use ($user, $oldPassword, $newPassword, $context, $shouldRevokePasskeys): void {
                 $lockedUser = User::query()->lockForUpdate()->findOrFail((int) $user->id);
                 $notificationEmail = trim((string) ($lockedUser->email ?? ''));
                 $displayName = (string) $lockedUser->display_name;
@@ -1318,6 +1458,14 @@ class AuthService
 
                 $lockedUser->tokens()->delete();
 
+                // 自助改密默认保留硬件 Passkey，仅在用户显式勾选 revoke_passkeys 时一并物理撤销
+                $revokedPasskeysCount = 0;
+                if ($shouldRevokePasskeys && DatabaseSchema::hasTable('webauthn_credentials')) {
+                    $revokedPasskeysCount = (int) WebAuthnCredential::query()
+                        ->forIdentity(UserTwoFactor::TYPE_CLIENT, (int) $lockedUser->id)
+                        ->delete();
+                }
+
                 app(VerificationCodeService::class)->invalidateLoginCodes(
                     (int) $lockedUser->id,
                     (string) ($lockedUser->email ?? ''),
@@ -1332,6 +1480,7 @@ class AuthService
                     targetId: (int) $lockedUser->id,
                     detail: $this->buildClientAuthLogDetail([
                         'logout_all_tokens' => true,
+                        'passkeys_revoked' => $revokedPasskeysCount,
                     ], $context),
                     ipAddress: $this->resolveContextIpAddress($context),
                 );
@@ -2405,16 +2554,36 @@ class AuthService
 
     private function ensureAdminLoginNotLocked(string $normalizedUsername, ?string $ip = null): void
     {
-        $attempts = (int) Cache::store('redis_volatile')->get($this->adminLoginFailureKey($normalizedUsername), 0);
+        $store = Cache::store('redis_volatile');
+        $normalizedIp = trim((string) ($ip ?? ''));
 
-        if ($attempts >= self::ADMIN_LOGIN_MAX_FAILED_ATTEMPTS) {
-            throw new BusinessException('登录失败次数过多，请 30 分钟后再试', 42900, 429);
+        // 1. 单 IP + 账号维度锁定：优先封禁持续爆破的来源 IP，防止单 IP 发起全局锁死管理员账号的 DoS
+        if ($normalizedIp !== '') {
+            $ipAttempts = (int) $store->get($this->adminLoginIpFailureKey($normalizedUsername, $normalizedIp), 0);
+            if ($ipAttempts >= self::ADMIN_LOGIN_MAX_FAILED_ATTEMPTS) {
+                throw new BusinessException('登录失败次数过多，请 30 分钟后再试', 42900, 429);
+            }
+        }
+
+        // 2. 账号级全局锁定：有 IP 上下文时仅在多 IP 轮换攻击（>=3 个不同来源 IP 且累计 >=10 次）时才生效；
+        // 无 IP 上下文（CLI 等场景）保持原 5 次兜底阈值。
+        $globalAttempts = (int) $store->get($this->adminLoginFailureKey($normalizedUsername), 0);
+        if ($normalizedIp === '') {
+            if ($globalAttempts >= self::ADMIN_LOGIN_MAX_FAILED_ATTEMPTS) {
+                throw new BusinessException('登录失败次数过多，请 30 分钟后再试', 42900, 429);
+            }
+        } else {
+            $distinctIps = (array) $store->get($this->adminLoginFailedIpsKey($normalizedUsername), []);
+            if (count($distinctIps) >= self::ADMIN_LOGIN_GLOBAL_MIN_IPS
+                && $globalAttempts >= self::ADMIN_LOGIN_GLOBAL_MAX_FAILED_ATTEMPTS) {
+                throw new BusinessException('登录失败次数过多，请 30 分钟后再试', 42900, 429);
+            }
         }
 
         if ($this->loginRiskControlService->isLoginLocked(
             $normalizedUsername,
-            $ip,
-            false,
+            $normalizedIp !== '' ? $normalizedIp : null,
+            true,
             LoginRiskControlService::SCOPE_ADMIN,
             captchaActive: false,
         )) {
@@ -2424,9 +2593,24 @@ class AuthService
 
     private function recordAdminLoginFailure(string $normalizedUsername, ?string $ip = null): void
     {
-        $key = $this->adminLoginFailureKey($normalizedUsername);
-        $attempts = (int) Cache::store('redis_volatile')->increment($key, 1);
-        Cache::store('redis_volatile')->put($key, $attempts, now()->addSeconds(self::ADMIN_LOGIN_FAILED_WINDOW_SECONDS));
+        $store = Cache::store('redis_volatile');
+        $expiresAt = now()->addSeconds(self::ADMIN_LOGIN_FAILED_WINDOW_SECONDS);
+
+        $accountKey = $this->adminLoginFailureKey($normalizedUsername);
+        $attempts = (int) $store->increment($accountKey, 1);
+        $store->put($accountKey, $attempts, $expiresAt);
+
+        $normalizedIp = trim((string) ($ip ?? ''));
+        if ($normalizedIp !== '') {
+            $ipKey = $this->adminLoginIpFailureKey($normalizedUsername, $normalizedIp);
+            $ipAttempts = (int) $store->increment($ipKey, 1);
+            $store->put($ipKey, $ipAttempts, $expiresAt);
+
+            $ipsKey = $this->adminLoginFailedIpsKey($normalizedUsername);
+            $ips = (array) $store->get($ipsKey, []);
+            $ips[$normalizedIp] = true;
+            $store->put($ipsKey, $ips, $expiresAt);
+        }
 
         $this->loginRiskControlService->recordFailedAttempt(
             $normalizedUsername,
@@ -2437,7 +2621,15 @@ class AuthService
 
     private function clearAdminLoginFailures(string $normalizedUsername, ?string $ip = null): void
     {
-        Cache::store('redis_volatile')->forget($this->adminLoginFailureKey($normalizedUsername));
+        $store = Cache::store('redis_volatile');
+        $store->forget($this->adminLoginFailureKey($normalizedUsername));
+        $store->forget($this->adminLoginFailedIpsKey($normalizedUsername));
+
+        $normalizedIp = trim((string) ($ip ?? ''));
+        if ($normalizedIp !== '') {
+            $store->forget($this->adminLoginIpFailureKey($normalizedUsername, $normalizedIp));
+        }
+
         $this->loginRiskControlService->clearSuccessfulLogin(
             $normalizedUsername,
             $ip,
@@ -2448,6 +2640,16 @@ class AuthService
     private function adminLoginFailureKey(string $normalizedUsername): string
     {
         return 'admin-login-fail:account:'.sha1($normalizedUsername);
+    }
+
+    private function adminLoginIpFailureKey(string $normalizedUsername, string $normalizedIp): string
+    {
+        return 'admin-login-fail:account-ip:'.sha1($normalizedUsername.'|'.$normalizedIp);
+    }
+
+    private function adminLoginFailedIpsKey(string $normalizedUsername): string
+    {
+        return 'admin-login-fail:ips:'.sha1($normalizedUsername);
     }
 
     private function hashLoginAsUserAgent(string $userAgent): string

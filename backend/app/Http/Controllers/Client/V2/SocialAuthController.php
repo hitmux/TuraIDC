@@ -14,6 +14,8 @@ use App\Services\Auth\SocialLoginPluginResolver;
 use App\Services\Auth\SocialLoginService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Str;
+use Symfony\Component\HttpFoundation\Cookie;
 
 /**
  * 第三方登录（彩虹聚合登录）。
@@ -30,6 +32,10 @@ use Illuminate\Http\Request;
  */
 class SocialAuthController extends Controller
 {
+    private const SOCIAL_NONCE_COOKIE = 'social_state_nonce';
+
+    private const SOCIAL_NONCE_COOKIE_PATH = '/api/v2/client/auth/social';
+
     public function __construct(
         private SocialLoginService $socialLoginService,
         private SocialLoginPluginResolver $pluginResolver,
@@ -83,10 +89,14 @@ class SocialAuthController extends Controller
 
         $redirectUri = $this->assertTrustedRedirectUri((string) $data['redirect_uri']);
         $channel = strtolower(trim($channel));
+        $browserNonce = Str::random(48);
         $state = $this->socialLoginService->issueState(
             $provider->key(),
             $channel,
-            ['intent' => 'login']
+            [
+                'intent' => 'login',
+                'browser_nonce' => $browserNonce,
+            ]
         );
 
         $url = $provider->authorizeUrl($channel, $redirectUri, $state);
@@ -94,7 +104,7 @@ class SocialAuthController extends Controller
         return $this->success([
             'redirect_url' => $url,
             'state' => $state,
-        ]);
+        ])->withCookie($this->makeNonceCookie($request, $browserNonce));
     }
 
     /**
@@ -114,15 +124,26 @@ class SocialAuthController extends Controller
             'state' => ['required', 'string', 'max:128'],
         ]);
 
-        $context = $this->socialLoginService->consumeState((string) $data['state']);
+        $browserNonce = (string) $request->cookie(self::SOCIAL_NONCE_COOKIE, '');
+        $clearNonceCookie = $this->makeNonceCookie($request, null);
+
+        try {
+            $context = $this->socialLoginService->consumeState((string) $data['state'], $browserNonce);
+        } catch (BusinessException $exception) {
+            return $exception->render()->withCookie($clearNonceCookie);
+        }
 
         if ($context['provider'] !== $provider->key() || $context['intent'] !== 'login') {
-            throw new BusinessException('第三方登录请求校验失败，请重新发起', 42200, 422);
+            return (new BusinessException('第三方登录请求校验失败，请重新发起', 42200, 422))
+                ->render()
+                ->withCookie($clearNonceCookie);
         }
 
         $requestedChannel = strtolower(trim($channel));
         if ($requestedChannel !== '' && $context['channel'] !== $requestedChannel) {
-            throw new BusinessException('第三方登录渠道与状态不匹配，请重新发起', 42200, 422);
+            return (new BusinessException('第三方登录渠道与状态不匹配，请重新发起', 42200, 422))
+                ->render()
+                ->withCookie($clearNonceCookie);
         }
 
         $channel = $context['channel'];
@@ -152,7 +173,7 @@ class SocialAuthController extends Controller
                 'avatar' => $profile['avatar'],
                 'social_uid' => $profile['social_uid'],
                 'login_token' => null,
-            ], '该第三方账号尚未绑定本站账号');
+            ], '该第三方账号尚未绑定本站账号')->withCookie($clearNonceCookie);
         }
 
         // 已绑定：用统一入口签发会话（登录通知、异地提醒、last_login 都走同一条路）。
@@ -180,7 +201,7 @@ class SocialAuthController extends Controller
                 'expires_in' => (int) ($result['expires_in'] ?? 0),
                 'login_method' => (string) ($result['login_method'] ?? 'social'),
                 'can_self_recover' => (bool) ($result['can_self_recover'] ?? false),
-            ], '需要两步验证');
+            ], '需要两步验证')->withCookie($clearNonceCookie);
         }
 
         return $this->success([
@@ -192,7 +213,7 @@ class SocialAuthController extends Controller
             'social_uid' => $profile['social_uid'],
             'login_token' => $result['token'],
             'user' => $result['user'],
-        ], '登录成功');
+        ], '登录成功')->withCookie($clearNonceCookie);
     }
 
     /**
@@ -417,6 +438,24 @@ class SocialAuthController extends Controller
         $port = (int) ($parts['port'] ?? ($scheme === 'https' ? 443 : 80));
 
         return $scheme.'://'.$host.':'.$port;
+    }
+
+    private function makeNonceCookie(Request $request, ?string $nonce): Cookie
+    {
+        $secure = $request->isSecure()
+            || strtolower((string) parse_url((string) config('app.url'), PHP_URL_SCHEME)) === 'https';
+
+        return new Cookie(
+            name: self::SOCIAL_NONCE_COOKIE,
+            value: $nonce ?? '',
+            expire: $nonce === null ? 1 : now()->addMinutes(10),
+            path: self::SOCIAL_NONCE_COOKIE_PATH,
+            domain: null,
+            secure: $secure,
+            httpOnly: true,
+            raw: false,
+            sameSite: Cookie::SAMESITE_LAX,
+        );
     }
 
     /**

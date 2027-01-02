@@ -223,10 +223,8 @@ class AuthController extends Controller
         $accountType = AccountIdentifier::detectType((string) $data['account']);
         $account = AccountIdentifier::normalizeAccount((string) $data['account']);
 
-        // 在验证码核对前拦截黑名单与非白名单邮箱，防止刷号与白耗验证码配额。
-        $candidateEmail = $accountType === 'email'
-            ? $account
-            : AccountIdentifier::normalizeOptionalEmail((string) ($data['email'] ?? ''));
+        // 在验证码核对前拦截黑名单与非白名单邮箱；仅接受经本次验证码校验的主联系方式，忽略附带未验证邮箱/手机号
+        $candidateEmail = $accountType === 'email' ? $account : null;
         if ($candidateEmail !== null && $candidateEmail !== '') {
             $this->emailPolicyService->assertNewEmailAllowed($candidateEmail, (string) $request->ip());
         }
@@ -259,8 +257,8 @@ class AuthController extends Controller
         $result = $this->authService->clientRegister(
             array_merge($data, [
                 'account' => $account,
-                'email' => $accountType === 'email' ? $account : ($data['email'] ?? null),
-                'phone' => $accountType === 'phone' ? $account : ($data['phone'] ?? null),
+                'email' => $accountType === 'email' ? $account : null,
+                'phone' => $accountType === 'phone' ? $account : null,
             ]),
             $request->ip()
         );
@@ -879,7 +877,9 @@ class AuthController extends Controller
             $request->user(),
             (string) $data['oldPassword'],
             (string) $data['newPassword'],
-            $this->clientOperationContext($request)
+            array_merge($this->clientOperationContext($request), [
+                'revoke_passkeys' => $request->boolean('revoke_passkeys', false),
+            ]),
         );
 
         return $this->success(null, '密码修改成功');

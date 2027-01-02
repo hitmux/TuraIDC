@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace App\Http\Requests\Admin\V2\Setting;
 
 use App\Http\Requests\Admin\V2\Common\AdminFormRequest;
+use App\Models\AdminUser;
 use App\Models\Setting;
+use App\Services\System\SettingService;
 use App\Support\TextSanitizer;
 use Illuminate\Validation\Validator;
 
@@ -28,6 +30,13 @@ class UpdateSettingsRequest extends AdminFormRequest
 
     public function authorize(): bool
     {
+        $operator = $this->user();
+        app(SettingService::class)->assertGenericGroupAuthorized(
+            $this->normalizedGroupFromInput(),
+            SettingService::GENERIC_OPERATION_WRITE,
+            $operator instanceof AdminUser ? $operator : null,
+        );
+
         return true;
     }
 

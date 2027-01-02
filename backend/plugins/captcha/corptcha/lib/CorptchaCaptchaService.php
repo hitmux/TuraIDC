@@ -79,8 +79,12 @@ class CorptchaCaptchaService
         }
 
         $endpoint = $this->verifyEndpoint($config);
-        // 必须始终使用服务端配置的 purpose，不信任客户端传入的 purpose（防跨场景复用凭证）
-        $purpose = $this->purpose($config);
+        // 严禁信任客户端传入的 purpose：未显式配置站点固定 purpose 时，优先绑定服务端注入的 _scene，防止跨场景复用凭证
+        $configuredPurpose = trim((string) ($config['purpose'] ?? ''));
+        $serverScene = $this->stringFrom($payload, ['_scene']);
+        $purpose = $configuredPurpose !== ''
+            ? $configuredPurpose
+            : ($serverScene !== '' ? $serverScene : $this->purpose($config));
 
         try {
             $timeout = $this->requestTimeout($config);

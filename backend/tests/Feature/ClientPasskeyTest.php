@@ -102,11 +102,18 @@ class ClientPasskeyTest extends TestCase
         $other = $this->createUser();
         $credential = $this->bindCredential($owner);
 
-        Sanctum::actingAs($other);
-        $this->deleteJson('/api/v2/client/auth/passkey/'.$credential->id)->assertStatus(404);
-
+        // 缺少 Step-Up 凭据时必须 422 拒绝，防止窃取会话直接删除 Passkey
         Sanctum::actingAs($owner);
         $this->deleteJson('/api/v2/client/auth/passkey/'.$credential->id)
+            ->assertStatus(422)
+            ->assertJsonPath('code', 42200);
+
+        Sanctum::actingAs($other);
+        $this->deleteJson('/api/v2/client/auth/passkey/'.$credential->id, ['password' => 'Temp@123456'])
+            ->assertStatus(404);
+
+        Sanctum::actingAs($owner);
+        $this->deleteJson('/api/v2/client/auth/passkey/'.$credential->id, ['password' => 'Temp@123456'])
             ->assertOk()
             ->assertJsonPath('code', 0);
 

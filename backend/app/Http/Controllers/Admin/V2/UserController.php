@@ -47,6 +47,7 @@ use App\Services\Auth\AuthService;
 use App\Services\Finance\PaymentService;
 use App\Services\User\UserService;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
 
 class UserController extends Controller
 {
@@ -96,6 +97,21 @@ class UserController extends Controller
         ]);
 
         return $this->success(null, '删除成功');
+    }
+
+    /** 管理员撤销指定客户的全部 Passkey（权限 user.manage） */
+    public function revokePasskeys(Request $request, User $user): JsonResponse
+    {
+        $revokedCount = $this->users->revokeUserPasskeys($user, [
+            'operator_id' => (int) ($request->user()->id ?? 0),
+            'operator_name' => (string) ($request->user()->username ?? $request->user()->name ?? $request->user()->email ?? 'admin'),
+            'trace_id' => (string) $request->header('X-Request-Id', ''),
+            'ip_address' => (string) $request->ip(),
+        ]);
+
+        return $this->success([
+            'passkeys_revoked' => $revokedCount,
+        ], '已撤销该用户的全部 Passkey，其登录状态已全部失效');
     }
 
     public function updateStatus(UpdateUserStatusRequest $request, User $user): JsonResponse
