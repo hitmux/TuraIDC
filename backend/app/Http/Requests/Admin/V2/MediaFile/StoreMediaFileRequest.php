@@ -42,17 +42,16 @@ class StoreMediaFileRequest extends AdminFormRequest
                     return;
                 }
 
-                // ext-fileinfo 不是必装扩展：缺它时 `new finfo()` 抛的是 Error 而不是 Exception，
-                // 框架会直接当 500 抛出——没装该扩展的部署上，上传接口必然 500。
-                // 上面的 mimetypes 规则本身走 Symfony 的 MimeTypeGuesser，fileinfo 缺失时会退化成
-                // 扩展名推断，仍然挡得住明显不对的类型，所以这里跳过二次校验即可。
+                // 安全边界（fail-closed）：缺少 ext-fileinfo 时拒绝上传，严禁退化为仅按客户端扩展名信任。
                 if (! class_exists(finfo::class)) {
+                    $validator->errors()->add('file', '服务器未启用 fileinfo 扩展，无法校验上传文件真实类型');
+
                     return;
                 }
 
                 $realMime = (new finfo(FILEINFO_MIME_TYPE))->file($realPath);
 
-                if (! in_array($realMime, MediaAssetTypes::allowedMimeTypes(), true)) {
+                if (! is_string($realMime) || ! in_array($realMime, MediaAssetTypes::allowedMimeTypes(), true)) {
                     $validator->errors()->add('file', '文件真实类型不被允许');
                 }
             },

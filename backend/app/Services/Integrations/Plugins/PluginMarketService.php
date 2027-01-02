@@ -37,6 +37,9 @@ class PluginMarketService
     /** 插件包解压后总大小上限（zip 炸弹防护）。 */
     private const MAX_EXTRACTED_BYTES = 100 * 1024 * 1024;
 
+    /** 插件包流式下载体积硬上限（与解压上限一致，防止超大响应体耗尽内存或磁盘）。 */
+    private const MAX_ARCHIVE_DOWNLOAD_BYTES = self::MAX_EXTRACTED_BYTES;
+
     /** 单包最多允许的文件/目录条目数。 */
     private const MAX_ARCHIVE_FILES = 2000;
 
@@ -318,12 +321,15 @@ class PluginMarketService
         $sourceUrl = trim($url);
         $this->assertTrustedUrl($sourceUrl, '插件 archive');
         $requestUrl = $this->withMirror($mirror, $sourceUrl, '代码下载镜像');
-        $response = $this->getTrustedResponse($requestUrl, $timeout, '插件 archive');
 
         $zipPath = $workDir.DIRECTORY_SEPARATOR.$slug.'-'.preg_replace('/[^A-Za-z0-9._-]/', '-', $ref).'.zip';
-        if (file_put_contents($zipPath, $response->body()) === false) {
-            throw new BusinessException("无法保存插件包：{$slug}", 42200);
-        }
+        $this->getTrustedResponse(
+            $requestUrl,
+            $timeout,
+            '插件 archive',
+            $zipPath,
+            self::MAX_ARCHIVE_DOWNLOAD_BYTES
+        );
 
         try {
             $expectedDigest = (string) ($entry['sha256'] ?? $entry['archive_sha256'] ?? $entry['checksum_sha256'] ?? $entry['digest'] ?? '');
@@ -839,22 +845,115 @@ class PluginMarketService
      * Guzzle 默认会自动跟随重定向，无法在下一跳发出前复用供应链 allowlist；
      * 这里关闭自动跟随，解析 Location 后逐跳校验，避免索引或 archive 被带到
      * 未授权主机、内网地址或 HTTP 降级地址。
+     * 当提供 $sinkPath / $maxBytes 时流式落盘并在下载期强制硬体积上限，超限立即中止并删临时文件。
      */
-    private function getTrustedResponse(string $url, int $timeout, string $what): Response
-    {
+    private function getTrustedResponse(
+        string $url,
+        int $timeout,
+        string $what,
+        ?string $sinkPath = null,
+        ?int $maxBytes = null,
+    ): Response {
         $currentUrl = trim($url);
 
         for ($redirects = 0; ; $redirects++) {
             $this->assertTrustedUrl($currentUrl, $what);
-            $response = Http::timeout($timeout)
-                ->connectTimeout(10)
-                ->withOptions(OutboundEndpointPolicy::httpOptions($currentUrl, httpsOnly: true))
-                ->get($currentUrl);
+            $options = OutboundEndpointPolicy::httpOptions($currentUrl, httpsOnly: true);
+            $overflowed = false;
+
+            if ($maxBytes !== null) {
+                $curlOptions = is_array($options['curl'] ?? null) ? $options['curl'] : [];
+                $curlOptions[CURLOPT_NOPROGRESS] = false;
+                $curlOptions[CURLOPT_PROGRESSFUNCTION] = static function (
+                    mixed $resource,
+                    int $downloadTotal,
+                    int $downloaded,
+                ) use ($maxBytes, &$overflowed): int {
+                    if ($downloadTotal > $maxBytes || $downloaded > $maxBytes) {
+                        $overflowed = true;
+
+                        return 1;
+                    }
+
+                    return 0;
+                };
+                $options['curl'] = $curlOptions;
+            }
+
+            if ($sinkPath !== null) {
+                @unlink($sinkPath);
+                $options['sink'] = $sinkPath;
+            }
+
+            try {
+                $response = Http::timeout($timeout)
+                    ->connectTimeout(10)
+                    ->withOptions($options)
+                    ->get($currentUrl);
+            } catch (\Throwable $exception) {
+                if ($sinkPath !== null) {
+                    @unlink($sinkPath);
+                }
+                if ($overflowed) {
+                    throw new BusinessException("{$what}下载体积超过上限，已中止下载", 42200);
+                }
+
+                throw $exception;
+            }
+
+            if ($overflowed) {
+                if ($sinkPath !== null) {
+                    @unlink($sinkPath);
+                }
+
+                throw new BusinessException("{$what}下载体积超过上限，已中止下载", 42200);
+            }
 
             if (! $response->redirect()) {
-                $response->throw();
+                if ($maxBytes !== null && (int) $response->header('Content-Length') > $maxBytes) {
+                    if ($sinkPath !== null) {
+                        @unlink($sinkPath);
+                    }
+
+                    throw new BusinessException("{$what}下载体积超过上限，已中止下载", 42200);
+                }
+
+                try {
+                    $response->throw();
+                } catch (\Throwable $exception) {
+                    if ($sinkPath !== null) {
+                        @unlink($sinkPath);
+                    }
+
+                    throw $exception;
+                }
+
+                if ($sinkPath !== null) {
+                    // 真实 cURL 通过 sink 流式落盘；Http::fake() 测试桩不会落盘时做受限回退写入。
+                    if (! is_file($sinkPath) || (int) @filesize($sinkPath) === 0) {
+                        $body = $response->body();
+                        if ($maxBytes !== null && strlen($body) > $maxBytes) {
+                            @unlink($sinkPath);
+
+                            throw new BusinessException("{$what}下载体积超过上限，已中止下载", 42200);
+                        }
+                        if (file_put_contents($sinkPath, $body) === false) {
+                            @unlink($sinkPath);
+
+                            throw new BusinessException("无法保存{$what}", 42200);
+                        }
+                    } elseif ($maxBytes !== null && (int) @filesize($sinkPath) > $maxBytes) {
+                        @unlink($sinkPath);
+
+                        throw new BusinessException("{$what}下载体积超过上限，已中止下载", 42200);
+                    }
+                }
 
                 return $response;
+            }
+
+            if ($sinkPath !== null) {
+                @unlink($sinkPath);
             }
 
             if ($redirects >= self::MAX_REDIRECTS) {

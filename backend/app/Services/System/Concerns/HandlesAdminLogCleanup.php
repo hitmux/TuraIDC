@@ -143,90 +143,59 @@ trait HandlesAdminLogCleanup
 
     private function cleanupFileLogs(string $type, Carbon $cutoff): array
     {
-        $logPath = storage_path('logs/laravel.log');
+        $logsDir = storage_path('logs');
         $affected = [];
 
-        if (! is_file($logPath)) {
+        if (is_link($logsDir) || ! is_dir($logsDir)) {
             return $affected;
         }
 
-        $content = file_get_contents($logPath);
-        if ($content === false || $content === '') {
-            return $affected;
-        }
-
-        $lines = preg_split('/\r\n|\n|\r/', rtrim($content, "\r\n"));
-        if ($lines === false) {
-            return $affected;
-        }
-
-        $filteredLines = [];
-        $currentEntry = [];
         $taskRemovedCount = 0;
         $systemRemovedCount = 0;
+        $dailyFilesRemoved = 0;
 
-        $flushEntry = function (array $entry) use ($type, $cutoff, &$filteredLines, &$taskRemovedCount, &$systemRemovedCount): void {
-            if ($entry === []) {
-                return;
-            }
-
-            $logDate = $this->extractLogDate((string) $entry[0]);
-            if ($logDate === null) {
-                array_push($filteredLines, ...$entry);
-
-                return;
-            }
-
-            $isTaskLog = $this->isTaskLogLine(implode("\n", $entry));
-            $shouldRemoveTask = ($type === 'task' || $type === 'all' || $type === 'all_file')
-                && $isTaskLog
-                && $logDate < $cutoff;
-            $shouldRemoveSystem = ($type === 'runtime' || $type === 'system' || $type === 'all' || $type === 'all_file')
-                && ! $isTaskLog
-                && $logDate < $cutoff;
-
-            if ($shouldRemoveTask) {
-                $taskRemovedCount++;
-
-                return;
-            }
-
-            if ($shouldRemoveSystem) {
-                $systemRemovedCount++;
-
-                return;
-            }
-
-            array_push($filteredLines, ...$entry);
-        };
-
-        foreach ($lines as $line) {
-            $line = (string) $line;
-            $logDate = $this->extractLogDate($line);
-            if ($logDate !== null) {
-                $flushEntry($currentEntry);
-                $currentEntry = [$line];
-
-                continue;
-            }
-
-            if ($currentEntry === []) {
-                $filteredLines[] = $line;
-
-                continue;
-            }
-
-            $currentEntry[] = $line;
+        $singleLogPath = $logsDir.DIRECTORY_SEPARATOR.'laravel.log';
+        if (! is_link($singleLogPath) && is_file($singleLogPath)) {
+            $singleResult = $this->pruneSingleLogFile($singleLogPath, $type, $cutoff);
+            $taskRemovedCount += $singleResult['task'];
+            $systemRemovedCount += $singleResult['runtime'];
         }
 
-        $flushEntry($currentEntry);
+        // 支持清理过期的 daily 日志文件（laravel-YYYY-MM-DD.log），拒绝跟随符号链接。
+        $entries = @scandir($logsDir);
+        if (is_array($entries)) {
+            foreach ($entries as $filename) {
+                if (preg_match('/^laravel-(\d{4}-\d{2}-\d{2})\.log$/', $filename, $matches) !== 1) {
+                    continue;
+                }
 
-        if ($taskRemovedCount > 0 || $systemRemovedCount > 0) {
-            $newContent = implode("\n", $filteredLines);
-            if (substr($newContent, -1) !== "\n") {
-                $newContent .= "\n";
+                $dailyPath = $logsDir.DIRECTORY_SEPARATOR.$filename;
+                if (is_link($dailyPath) || ! is_file($dailyPath)) {
+                    continue;
+                }
+
+                $fileDate = Carbon::createFromFormat('!Y-m-d', $matches[1]);
+                if ($fileDate === false || ! $fileDate->lt($cutoff)) {
+                    continue;
+                }
+
+                if ($type === 'all' || $type === 'all_file') {
+                    if (@unlink($dailyPath)) {
+                        $dailyFilesRemoved++;
+                    }
+
+                    continue;
+                }
+
+                $dailyResult = $this->pruneSingleLogFile($dailyPath, $type, $cutoff);
+                $taskRemovedCount += $dailyResult['task'];
+                $systemRemovedCount += $dailyResult['runtime'];
+
+                clearstatcache(true, $dailyPath);
+                if (! is_link($dailyPath) && is_file($dailyPath) && (int) @filesize($dailyPath) === 0 && @unlink($dailyPath)) {
+                    $dailyFilesRemoved++;
+                }
             }
-            file_put_contents($logPath, $newContent, LOCK_EX);
         }
 
         if ($type === 'task' || $type === 'all' || $type === 'all_file') {
@@ -235,8 +204,156 @@ trait HandlesAdminLogCleanup
         if ($type === 'runtime' || $type === 'system' || $type === 'all' || $type === 'all_file') {
             $affected['runtime'] = $systemRemovedCount;
         }
+        if ($dailyFilesRemoved > 0) {
+            $affected['daily_files'] = $dailyFilesRemoved;
+        }
 
         return $affected;
+    }
+
+    /**
+     * 使用 SplFileObject 流式读取 + flock 排他锁 + 临时文件原子替换清理单个日志文件，
+     * 避免对大日志文件执行 file_get_contents 造成内存耗尽，并显式拒绝符号链接。
+     *
+     * @return array{task: int, runtime: int}
+     */
+    private function pruneSingleLogFile(string $logPath, string $type, Carbon $cutoff): array
+    {
+        if (is_link($logPath) || ! is_file($logPath)) {
+            return ['task' => 0, 'runtime' => 0];
+        }
+
+        $lockHandle = @fopen($logPath, 'rb');
+        if (! is_resource($lockHandle)) {
+            return ['task' => 0, 'runtime' => 0];
+        }
+
+        $taskRemovedCount = 0;
+        $systemRemovedCount = 0;
+        $tempPath = null;
+        $outHandle = null;
+        $replaced = false;
+
+        try {
+            if (! @flock($lockHandle, LOCK_EX)) {
+                return ['task' => 0, 'runtime' => 0];
+            }
+
+            clearstatcache(true, $logPath);
+            if (is_link($logPath) || ! is_file($logPath) || (int) @filesize($logPath) === 0) {
+                return ['task' => 0, 'runtime' => 0];
+            }
+
+            $tempPath = dirname($logPath).DIRECTORY_SEPARATOR.'.'.basename($logPath).'.cleanup.'.bin2hex(random_bytes(8)).'.tmp';
+            $outHandle = @fopen($tempPath, 'wb');
+            if (! is_resource($outHandle)) {
+                return ['task' => 0, 'runtime' => 0];
+            }
+
+            $currentEntry = [];
+            $writeFailed = false;
+
+            $writeLines = static function (array $lines) use ($outHandle, &$writeFailed): void {
+                foreach ($lines as $entryLine) {
+                    if (fwrite($outHandle, $entryLine."\n") === false) {
+                        $writeFailed = true;
+
+                        return;
+                    }
+                }
+            };
+
+            $flushEntry = function (array $entry) use ($type, $cutoff, $writeLines, &$taskRemovedCount, &$systemRemovedCount): void {
+                if ($entry === []) {
+                    return;
+                }
+
+                $logDate = $this->extractLogDate((string) $entry[0]);
+                if ($logDate === null) {
+                    $writeLines($entry);
+
+                    return;
+                }
+
+                $isTaskLog = $this->isTaskLogLine(implode("\n", $entry));
+                $shouldRemoveTask = ($type === 'task' || $type === 'all' || $type === 'all_file')
+                    && $isTaskLog
+                    && $logDate < $cutoff;
+                $shouldRemoveSystem = ($type === 'runtime' || $type === 'system' || $type === 'all' || $type === 'all_file')
+                    && ! $isTaskLog
+                    && $logDate < $cutoff;
+
+                if ($shouldRemoveTask) {
+                    $taskRemovedCount++;
+
+                    return;
+                }
+
+                if ($shouldRemoveSystem) {
+                    $systemRemovedCount++;
+
+                    return;
+                }
+
+                $writeLines($entry);
+            };
+
+            $reader = new \SplFileObject($logPath, 'rb');
+            while (! $reader->eof()) {
+                $rawLine = $reader->fgets();
+                if (! is_string($rawLine)) {
+                    break;
+                }
+                if ($rawLine === '' && $reader->eof()) {
+                    break;
+                }
+
+                $line = rtrim($rawLine, "\r\n");
+                $logDate = $this->extractLogDate($line);
+                if ($logDate !== null) {
+                    $flushEntry($currentEntry);
+                    $currentEntry = [$line];
+
+                    continue;
+                }
+
+                if ($currentEntry === []) {
+                    $writeLines([$line]);
+
+                    continue;
+                }
+
+                $currentEntry[] = $line;
+            }
+
+            $flushEntry($currentEntry);
+
+            fflush($outHandle);
+            fclose($outHandle);
+            $outHandle = null;
+
+            if (! $writeFailed && ($taskRemovedCount > 0 || $systemRemovedCount > 0) && ! is_link($logPath)) {
+                $perms = @fileperms($logPath);
+                @chmod($tempPath, $perms !== false ? ($perms & 0777) : 0640);
+                if (@rename($tempPath, $logPath)) {
+                    $replaced = true;
+                }
+            }
+        } finally {
+            if (is_resource($outHandle)) {
+                fclose($outHandle);
+            }
+            if (! $replaced && is_string($tempPath) && is_file($tempPath)) {
+                @unlink($tempPath);
+            }
+            @flock($lockHandle, LOCK_UN);
+            fclose($lockHandle);
+        }
+
+        return [
+            'task' => $taskRemovedCount,
+            'runtime' => $systemRemovedCount,
+        ];
     }
 
     private function businessAuditLogCount(): int

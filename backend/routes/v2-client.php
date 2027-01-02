@@ -365,7 +365,7 @@ Route::middleware(['auth:sanctum', 'ensure.client'])->group(function (): void {
     Route::post('/services/{id}/iso', [ServiceConsoleController::class, 'mountIso'])->middleware('throttle:10,1,client-service-iso-mount');
     Route::delete('/services/{id}/iso', [ServiceConsoleController::class, 'unmountIso'])->middleware('throttle:10,1,client-service-iso-unmount');
     Route::put('/services/{id}/iso/bootorder', [ServiceConsoleController::class, 'setBootOrder'])->middleware('throttle:10,1,client-service-iso-bootorder');
-    Route::get('/services/{id}/vnc', [ServiceConsoleController::class, 'vnc']);
+    Route::get('/services/{id}/vnc', [ServiceConsoleController::class, 'vnc'])->middleware('throttle:20,1,client-service-vnc');
     Route::get('/services/{service}/connection', [ServiceController::class, 'connection']);
     Route::get('/services/{service}/runtime', [ServiceController::class, 'runtime']);
     Route::get('/services/{service}', [ServiceController::class, 'show']);

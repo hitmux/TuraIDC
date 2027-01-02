@@ -82,10 +82,17 @@ class WebApplicationFirewall
                 return $next($request);
             }
 
+            // L1 脏键命中同步计入危险 IP 窗口，防止利用畸形键名反复探测。
+            ($this->ipBlocks ?? app(IpBlockService::class))->recordWafHit(
+                (string) $request->ip(),
+                '异常请求键名',
+                'high'
+            );
+
             return ApiResponseBuilder::error(40009, '请求包含不安全的内容，已被拦截', null, 400);
         }
 
-        $hit = $this->scanner->inspect($request);
+        $hit = $this->scanner->inspect($request, $this->resolveExemptFields($request));
 
         if ($hit === null) {
             return $next($request);
@@ -113,7 +120,7 @@ class WebApplicationFirewall
     /**
      * L1：检测请求各输入袋的键名，任何脏键即拒绝整个请求（只拒绝、不改写）。
      *
-     * 三处都要检查，漏一处即失效：query（?a=1）、request（表单体）、json（JSON 体）。
+     * 四处都要检查，漏一处即失效：query（?a=1）、request（表单体）、json（JSON 体）、files（上传文件键）。
      *
      * 合法键名不含被禁止的字符，因此正常请求恒为阴性；命中即说明请求里确实
      * 有异常键名。绝不做「删字符后放行」——删字符会把 `amount<` 折叠成 `amount`，
@@ -123,23 +130,68 @@ class WebApplicationFirewall
     {
         return $this->keySanitizer->hasDirtyKey($request->query->all())
             || $this->keySanitizer->hasDirtyKey($request->request->all())
-            || $this->keySanitizer->hasDirtyKey($this->scanner->bodyInputForScan($request));
+            || $this->keySanitizer->hasDirtyKey($this->scanner->bodyInputForScan($request))
+            || $this->keySanitizer->hasDirtyKey($request->files->all());
     }
 
     /**
-     * 豁免路径判断。
+     * 路径级全豁免判断（仅限签名回调与健康探针）。
      *
-     * 富文本正文、工单内容、上游回调等本就可能包含"像攻击载荷"的合法文本，
-     * 必须放行，否则必然误伤真实业务。
-     *
-     * 对键名检测而言这层豁免是**双保险**：回调报文的键名由对端决定且参与验签，
-     * 即便键名检测对它们实际上是阴性，也不在这条路径上冒任何拒绝报文的风险。
+     * 富文本、工单、日志检索等路由走 except_fields 字段级豁免，不跳过 L1 脏键与 Header/Cookie/UA 检查。
      */
     private function isExcepted(Request $request): bool
     {
-        $patterns = (array) config('waf.except', []);
+        $patterns = config('waf.except_paths');
+        if (! is_array($patterns)) {
+            $patterns = (array) config('waf.except', []);
+        }
 
         return $patterns !== [] && $request->is(...$patterns);
+    }
+
+    /**
+     * 解析当前路径命中的字段级豁免集合。
+     *
+     * @return array{query?: list<string>, body?: list<string>}
+     */
+    private function resolveExemptFields(Request $request): array
+    {
+        $map = config('waf.except_fields', []);
+        if (! is_array($map)) {
+            return [];
+        }
+
+        $query = [];
+        $body = [];
+        foreach ($map as $pattern => $scopes) {
+            if (! is_string($pattern) || ! is_array($scopes) || ! $request->is($pattern)) {
+                continue;
+            }
+            if (isset($scopes['query']) && is_array($scopes['query'])) {
+                foreach ($scopes['query'] as $field) {
+                    if (is_string($field) && $field !== '') {
+                        $query[] = $field;
+                    }
+                }
+            }
+            if (isset($scopes['body']) && is_array($scopes['body'])) {
+                foreach ($scopes['body'] as $field) {
+                    if (is_string($field) && $field !== '') {
+                        $body[] = $field;
+                    }
+                }
+            }
+        }
+
+        $result = [];
+        if ($query !== []) {
+            $result['query'] = array_values(array_unique($query));
+        }
+        if ($body !== []) {
+            $result['body'] = array_values(array_unique($body));
+        }
+
+        return $result;
     }
 
     /**

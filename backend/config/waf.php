@@ -69,8 +69,8 @@ return [
     |
     */
     'meta' => [
-        'version' => '1.2.1',
-        'updated_at' => '2026-12-25',
+        'version' => '1.3.0',
+        'updated_at' => '2027-01-02',
     ],
 
     /*
@@ -100,7 +100,7 @@ return [
     */
     'limits' => [
         'scan_block_size' => 20000,
-        'scan_block_overlap' => 256,
+        'scan_block_overlap' => 512,
         'max_depth' => 12,
     ],
 
@@ -120,31 +120,17 @@ return [
 
     /*
     |--------------------------------------------------------------------------
-    | 豁免路径
+    | 路径级全豁免（except_paths）与字段级豁免（except_fields）
     |--------------------------------------------------------------------------
     |
-    | 这些路径承载的正是"看起来像攻击载荷"的合法内容，必须豁免，否则必然误伤：
-    |   - 文章/公告正文、工单内容：富文本 + 用户可能贴报错日志、SQL 片段
-    |   - 上游回调：报文由对端决定，形态不可控，且已有签名校验保护
-    |   - 日志查询接口：查询条件本身可能包含攻击特征字符串
-    | 支持 Laravel 的 `Request::is()` 通配语法。
+    | except_paths：仅限外部签名回调与固定报文探针，跳过 L1/L2 全检，避免误伤验签原文。
+    | except_fields：富文本、工单、日志检索、封禁理由与对账文本路由仅豁免指定自由文本字段，
+    |                仍强制执行 L1 脏键检测（含文件键）及 Query/Header/Cookie/UA 规则扫描。
+    | except：保留为历史合并视图供既有契约测试与配置审计读取，中间件优先按
+    |         except_paths + except_fields 分层生效。
     |
     */
-    'except' => [
-        // 文章/公告正文：富文本 Markdown，帮助文档里出现 `<script>` 代码示例、
-        // SQL 片段属正常内容。
-        'api/v2/admin/content/articles*',
-        // 工单正文与预回复模板：用户常贴报错日志、SQL 片段、HTML 示例；管理端/客户态/OpenAPI 同口径。
-        'api/v2/admin/tickets*',
-        'api/v2/admin/ticket-pre-reply-settings',
-        'api/v2/client/tickets*',
-        'api/v2/open/tickets*',
-        // 日志及日志汇总查询条件、安全封禁理由与对账单文本粘贴本身可能包含攻击特征字符串。
-        'api/v2/admin/logs*',
-        'api/v2/admin/log-summaries*',
-        'api/v2/admin/security/email-blocks*',
-        'api/v2/admin/security/ip-blocks*',
-        'api/v2/admin/finance/reconciliations*',
+    'except_paths' => [
         // 支付回调：报文由外部网关（支付宝/易支付等）生成、形态不可控，且报文
         // 原文参与验签。一旦被 WAF 误拦即直接收不到钱，是资金级误伤面。
         'api/v2/client/payment/alipay/notify',
@@ -159,6 +145,69 @@ return [
         // zjmf 上游协议路径：报文由上游系统生成且整体参与 HMAC 签名。
         'api/v2/zjmf/*',
         // open API 无回调路由，保留此前预留；健康检查供探针使用，报文固定。
+        'api/v2/open/callback*',
+        'api/health',
+        'api/ready',
+    ],
+
+    'except_fields' => [
+        // 文章/公告正文：富文本 Markdown，帮助文档里出现 `<script>` 代码示例、
+        // SQL 片段属正常内容；仅豁免正文类 body 字段，不跳过 Query/Header/Cookie/UA 与 L1 脏键。
+        'api/v2/admin/content/articles*' => [
+            'body' => ['content', 'summary', 'title', 'seo_description', 'seo_keywords', 'body'],
+        ],
+        // 工单正文与预回复模板：用户常贴报错日志、SQL 片段、HTML 示例；管理端/客户态/OpenAPI 同口径。
+        'api/v2/admin/tickets*' => [
+            'body' => ['content', 'message', 'reply', 'subject', 'title', 'remark', 'body'],
+        ],
+        'api/v2/admin/ticket-pre-reply-settings' => [
+            'body' => ['content', 'message', 'reply', 'template', 'templates', 'body', 'items'],
+        ],
+        'api/v2/client/tickets*' => [
+            'body' => ['content', 'message', 'reply', 'subject', 'title', 'body'],
+        ],
+        'api/v2/open/tickets*' => [
+            'body' => ['content', 'message', 'reply', 'subject', 'title', 'body'],
+        ],
+        // 日志及日志汇总查询条件、安全封禁理由与对账单文本粘贴本身可能包含攻击特征字符串。
+        'api/v2/admin/logs*' => [
+            'query' => ['keyword', 'description_keyword', 'q', 'search'],
+            'body' => ['keyword', 'description_keyword', 'q', 'search', 'message'],
+        ],
+        'api/v2/admin/log-summaries*' => [
+            'query' => ['keyword', 'description_keyword', 'q', 'search'],
+            'body' => ['keyword', 'description_keyword', 'q', 'search', 'message'],
+        ],
+        'api/v2/admin/security/email-blocks*' => [
+            'query' => ['keyword'],
+            'body' => ['reason', 'remark', 'note', 'pattern', 'email', 'domain'],
+        ],
+        'api/v2/admin/security/ip-blocks*' => [
+            'query' => ['keyword'],
+            'body' => ['reason', 'remark', 'note', 'ip', 'cidr'],
+        ],
+        'api/v2/admin/finance/reconciliations*' => [
+            'body' => ['raw_text', 'statement', 'content', 'remark', 'note'],
+        ],
+    ],
+
+    'except' => [
+        'api/v2/admin/content/articles*',
+        'api/v2/admin/tickets*',
+        'api/v2/admin/ticket-pre-reply-settings',
+        'api/v2/client/tickets*',
+        'api/v2/open/tickets*',
+        'api/v2/admin/logs*',
+        'api/v2/admin/log-summaries*',
+        'api/v2/admin/security/email-blocks*',
+        'api/v2/admin/security/ip-blocks*',
+        'api/v2/admin/finance/reconciliations*',
+        'api/v2/client/payment/alipay/notify',
+        'api/v2/client/payment/notify/*',
+        'api/v2/client/verification/callback',
+        'api/ticket_reply/sync',
+        'api/host/sync',
+        'api/v2/zjmf/*',
         'api/v2/open/callback*',
         'api/health',
         'api/ready',

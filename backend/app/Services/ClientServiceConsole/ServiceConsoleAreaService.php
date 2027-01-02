@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Services\ClientServiceConsole;
 
+use App\Constants\ServiceStatus;
 use App\Exceptions\BusinessException;
 use App\Jobs\RefreshNatCapabilityJob;
 use App\Models\Product;
@@ -349,6 +350,11 @@ class ServiceConsoleAreaService
             new BusinessException('当前服务暂不支持自定义功能面板', 42200)
         );
 
+        throw_if(
+            in_array((int) $service->status, [ServiceStatus::PENDING, ServiceStatus::CANCELLED], true),
+            new BusinessException('当前实例状态不支持自定义功能面板', 42200)
+        );
+
         $ticket = Str::random(48);
         Cache::put(
             self::AREA_TICKET_CACHE_PREFIX.$ticket,
@@ -370,6 +376,11 @@ class ServiceConsoleAreaService
     public function areaContentForTicket(string $ticket, int $serviceId, string $moduleKey): array
     {
         $service = $this->resolveTicketService($ticket, $serviceId);
+        throw_if(
+            ! $this->detailService->canManageService($service)
+                || in_array((int) $service->status, [ServiceStatus::PENDING, ServiceStatus::CANCELLED], true),
+            new BusinessException('当前实例状态不支持自定义功能面板', 42200)
+        );
         $moduleKey = trim($moduleKey);
 
         throw_if($moduleKey === '', new BusinessException('自定义功能标识不能为空', 42200));
@@ -1175,9 +1186,10 @@ class ServiceConsoleAreaService
         return "<!DOCTYPE html>\n".$output;
     }
 
-    /** @var list<string> */
+    /** @var list<string> 与 RichHtmlSanitizer::DROP_TAGS 对齐，完整剔除可执行与 HTML4/HTML5 解析差异容器。 */
     private const MODULE_DROP_TAGS = [
-        'base', 'embed', 'iframe', 'meta', 'object', 'script', 'svg',
+        'base', 'embed', 'iframe', 'math', 'meta', 'noembed', 'noframes',
+        'noscript', 'object', 'plaintext', 'script', 'svg', 'template', 'xmp',
     ];
 
     /** @var list<string> */
@@ -1246,6 +1258,10 @@ class ServiceConsoleAreaService
                     (string) $attribute->nodeName,
                     (string) $attribute->nodeValue
                 );
+            }
+
+            if ($tagName === 'a') {
+                $this->enforceModuleLinkOpenerSafety($child);
             }
 
             $this->sanitizeModuleNode($child);
@@ -1359,7 +1375,9 @@ class ServiceConsoleAreaService
     private function isSafeModuleUrl(string $value, string $tagName, string $attribute): bool
     {
         $url = preg_replace('/[\x00-\x20\x7F\s]+/u', '', trim(html_entity_decode($value, ENT_QUOTES | ENT_HTML5, 'UTF-8'))) ?? '';
-        if ($url === '' || str_starts_with($url, '//') || preg_match('/^(?:javascript|vbscript|data|file):/i', $url) === 1) {
+        if ($url === ''
+            || preg_match('/^[\/\\\\]{2}/', $url) === 1
+            || preg_match('/^(?:javascript|vbscript|data|file):/i', $url) === 1) {
             return false;
         }
 
@@ -1373,7 +1391,41 @@ class ServiceConsoleAreaService
             return ! preg_match('/^[a-z][a-z0-9+.-]*:/i', $url);
         }
 
+        // 页内锚点与相对路径放行
+        if (str_starts_with($url, '#')
+            || str_starts_with($url, '/')
+            || str_starts_with($url, './')
+            || str_starts_with($url, '../')) {
+            return true;
+        }
+
+        // 显式协议白名单：仅允许 http/https/mailto/tel，拒绝未知或自定义协议
+        if (preg_match('/^([a-z][a-z0-9+.-]*):/i', $url, $matches) === 1) {
+            return in_array(strtolower($matches[1]), ['http', 'https', 'mailto', 'tel'], true);
+        }
+
         return true;
+    }
+
+    /**
+     * target="_blank" 的外链强制追加 rel="noopener noreferrer"，防止 tabnabbing 与 Referer 泄露。
+     */
+    private function enforceModuleLinkOpenerSafety(DOMElement $element): void
+    {
+        if (strtolower(trim($element->getAttribute('target'))) !== '_blank') {
+            return;
+        }
+
+        $tokens = preg_split('/\s+/', strtolower(trim($element->getAttribute('rel')))) ?: [];
+        $tokens = array_values(array_filter($tokens, static fn (string $token): bool => $token !== ''));
+
+        foreach (['noopener', 'noreferrer'] as $required) {
+            if (! in_array($required, $tokens, true)) {
+                $tokens[] = $required;
+            }
+        }
+
+        $element->setAttribute('rel', implode(' ', $tokens));
     }
 
     private function unwrapModuleElement(DOMElement $element): void

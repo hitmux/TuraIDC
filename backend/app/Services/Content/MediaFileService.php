@@ -48,30 +48,12 @@ class MediaFileService
         'video/x-m4v' => 'm4v',
     ];
 
-    /**
-     * fileinfo 缺失时按扩展名兜底的映射。
-     *
-     * 只列白名单内的类型：DIRECTORY_EXTENSION_MIME_MAP 里还带着 svg（那是给历史目录扫描用的），
-     * 拿它做上传兜底会把 SVG 放进来。
-     */
-    private const EXTENSION_MIME_MAP = [
-        'jpg' => 'image/jpeg',
-        'jpeg' => 'image/jpeg',
-        'png' => 'image/png',
-        'webp' => 'image/webp',
-        'mp4' => 'video/mp4',
-        'webm' => 'video/webm',
-        'ogg' => 'video/ogg',
-        'mov' => 'video/quicktime',
-        'm4v' => 'video/x-m4v',
-    ];
-
+    /** 目录扫描允许索引的静态媒体类型（已移除 SVG，防止历史目录扫描引入可执行脚本载体）。 */
     private const DIRECTORY_EXTENSION_MIME_MAP = [
         'jpg' => 'image/jpeg',
         'jpeg' => 'image/jpeg',
         'png' => 'image/png',
         'webp' => 'image/webp',
-        'svg' => 'image/svg+xml',
         'mp4' => 'video/mp4',
         'webm' => 'video/webm',
         'ogg' => 'video/ogg',
@@ -392,21 +374,28 @@ class MediaFileService
     }
 
     /**
-     * 取上传文件的 MIME。
+     * 取上传文件的真实 MIME（fail-closed）。
      *
-     * 优先用 Symfony 的探测（有 ext-fileinfo 时读文件头）；没装该扩展时
-     * `getMimeType()` 可能返回空，这时按扩展名兜底，而不是直接判成「不支持」。
+     * 强制依赖 ext-fileinfo 读取文件魔数；扩展缺失或文件不可读时直接拒绝，
+     * 严禁退化为按客户端扩展名信任。
      */
     private function resolveMimeType(UploadedFile $file): string
     {
-        $detected = strtolower(trim((string) $file->getMimeType()));
-        if ($detected !== '') {
-            return $detected;
+        if (! class_exists(\finfo::class)) {
+            throw new BusinessException('服务器未启用 fileinfo 扩展，无法校验上传文件真实类型', 42200);
         }
 
-        $extension = strtolower(trim((string) $file->getClientOriginalExtension()));
+        $realPath = $file->getRealPath();
+        if (! is_string($realPath) || $realPath === '' || ! is_file($realPath)) {
+            throw new BusinessException('无法读取上传文件，请重新上传', 42200);
+        }
 
-        return self::EXTENSION_MIME_MAP[$extension] ?? '';
+        $detected = (new \finfo(FILEINFO_MIME_TYPE))->file($realPath);
+        if (! is_string($detected) || trim($detected) === '') {
+            throw new BusinessException('无法识别上传文件的真实类型', 42200);
+        }
+
+        return strtolower(trim($detected));
     }
 
     /**

@@ -36,7 +36,7 @@ class PayloadScanner
 {
     private const DEFAULT_SCAN_BLOCK_SIZE = 20000;
 
-    private const DEFAULT_SCAN_BLOCK_OVERLAP = 256;
+    private const DEFAULT_SCAN_BLOCK_OVERLAP = 512;
 
     private const DEFAULT_MAX_DEPTH = 12;
 
@@ -139,14 +139,15 @@ class PayloadScanner
     /**
      * 检查请求，返回命中的规则；未命中返回 null。
      *
+     * @param  array{query?: list<string>, body?: list<string>}  $exemptFields
      * @return array{group: string, name: string, id?: ?string, category?: ?string, severity?: ?string}|null
      */
-    public function inspect(Request $request): ?array
+    public function inspect(Request $request, array $exemptFields = []): ?array
     {
         $this->depthExceeded = false;
         $this->remainingKeys = KeySanitizer::MAX_INPUT_KEYS;
 
-        $targets = $this->targets($request);
+        $targets = $this->targets($request, $exemptFields);
 
         if ($targets === null) {
             return ['group' => 'limit', 'name' => '请求数据超限'];
@@ -168,7 +169,9 @@ class PayloadScanner
                 return ['group' => 'limit', 'name' => $this->fatalRules['invalid_encoding']];
             }
 
-            $hit = $this->matchChunks((array) $this->rules[$group], $subject);
+            // 折叠连续空白字符（空格/制表符/换行），防止用超长空白把关键词推过分块重叠区。
+            $normalizedSubject = $this->collapseWhitespace($subject);
+            $hit = $this->matchChunks((array) $this->rules[$group], $normalizedSubject);
             if ($hit !== null) {
                 return [
                     'group' => $group,
@@ -190,25 +193,79 @@ class PayloadScanner
      * header 是独立检测维度：攻击载荷可藏在 X-Forwarded-For、Referer 或任意
      * 自定义头里进入日志与下游解析；cookie 与 UA 单列，不重复进 header。
      *
+     * @param  array{query?: list<string>, body?: list<string>}  $exemptFields
      * @return array<string, string>|null
      */
-    private function targets(Request $request): ?array
+    private function targets(Request $request, array $exemptFields = []): ?array
     {
         $body = $this->bodyInputForScan($request, $overLimit);
         if ($overLimit) {
             return null;
         }
 
+        $queryInput = $this->stripExemptFields($request->query(), $exemptFields['query'] ?? []);
+        $bodyInput = $this->stripExemptFields($body, $exemptFields['body'] ?? []);
+        $bodySubject = $this->flatten($bodyInput);
+
+        // 非表单/畸形 JSON 原始请求体兜底扫描（排除 multipart 二进制上传）：
+        // 避免 text/plain、application/xml 或畸形 JSON 因 bodyInputForScan() 返回空数组而完全绕过 L2。
+        if ($body === []) {
+            $type = strtolower((string) $request->header('Content-Type', ''));
+            if (! str_starts_with($type, 'multipart/')) {
+                $rawContent = $request->getContent();
+                if (trim($rawContent) !== '') {
+                    if (strlen($rawContent) > self::MAX_JSON_BYTES) {
+                        return null;
+                    }
+                    $bodySubject = $rawContent;
+                }
+            }
+        }
+
         $targets = [
             'path' => rawurldecode($request->getPathInfo()),
-            'query' => $this->flatten($request->query()),
-            'body' => $this->flatten($body),
+            'query' => $this->flatten($queryInput),
+            'body' => $bodySubject,
             'cookie' => $this->flatten($request->cookies->all()),
             'header' => $this->flatten($this->headerInput($request)),
             'ua' => (string) $request->userAgent(),
         ];
 
         return $this->remainingKeys < 0 ? null : $targets;
+    }
+
+    /**
+     * 剔除路由显式豁免的自由文本字段（大小写不敏感匹配键名）。
+     *
+     * @param  array<array-key, mixed>  $input
+     * @param  list<string>  $exemptFields
+     * @return array<array-key, mixed>
+     */
+    private function stripExemptFields(array $input, array $exemptFields): array
+    {
+        if ($input === [] || $exemptFields === []) {
+            return $input;
+        }
+
+        $lookup = array_flip(array_map('strtolower', $exemptFields));
+        $filtered = [];
+
+        foreach ($input as $key => $value) {
+            if (is_string($key) && isset($lookup[strtolower($key)])) {
+                continue;
+            }
+            $filtered[$key] = is_array($value) ? $this->stripExemptFields($value, $exemptFields) : $value;
+        }
+
+        return $filtered;
+    }
+
+    /**
+     * 将连续 2 个以上空白字符（空格/制表/换行）折叠为单空格，防止超长空白拆分关键词绕过分块重叠。
+     */
+    private function collapseWhitespace(string $subject): string
+    {
+        return preg_replace('/[\t\r\n\f\v ]{2,}/', ' ', $subject) ?? $subject;
     }
 
     /**

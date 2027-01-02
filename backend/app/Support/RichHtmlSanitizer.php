@@ -40,11 +40,15 @@ class RichHtmlSanitizer
         'script', 'style', 'svg', 'template', 'textarea', 'title', 'xmp',
     ];
 
+    /** 默认白名单已移除 id / class / name，防止 DOM Clobbering 与任意样式类注入。 */
     private const ALLOWED_ATTRS = [
-        'alt', 'class', 'colspan', 'decoding', 'height', 'href', 'id',
+        'alt', 'colspan', 'decoding', 'height', 'href',
         'loading', 'rel', 'referrerpolicy', 'rowspan', 'src', 'target',
         'title', 'width',
     ];
+
+    /** 可信文档开启代码高亮时，仅允许严格匹配该模式的 class token。 */
+    private const CODE_HIGHLIGHT_CLASS_PATTERN = '/^(?:hljs(?:-[a-z0-9_-]+)?|language-[a-z0-9_-]+)$/';
 
     private const URI_ATTRS = ['href', 'src'];
 
@@ -85,9 +89,10 @@ class RichHtmlSanitizer
      * 转义后的字面量，也不放行一段我们没能理解其结构的 HTML。
      *
      * @param  string  $html  不可信的 HTML 片段（本仓库的来源是管理员撰写的文章正文）
+     * @param  bool  $allowCodeHighlightClasses  是否在受信任文档中仅放行代码高亮 class（hljs* / language-*）
      * @return string 只含白名单标签与白名单属性的片段；输入为空白时返回空串
      */
-    public static function sanitize(string $html): string
+    public static function sanitize(string $html, bool $allowCodeHighlightClasses = false): string
     {
         if (trim($html) === '') {
             return '';
@@ -117,7 +122,7 @@ class RichHtmlSanitizer
             return '';
         }
 
-        self::walk($body);
+        self::walk($body, $allowCodeHighlightClasses);
 
         $output = '';
         foreach (iterator_to_array($body->childNodes) as $child) {
@@ -133,12 +138,12 @@ class RichHtmlSanitizer
      * 只保留元素与文本：注释、CDATA、处理指令一律删除（注释能承载条件注释一类的载荷，
      * 且对正文渲染毫无价值）。
      */
-    private static function walk(DOMNode $node): void
+    private static function walk(DOMNode $node, bool $allowCodeHighlightClasses = false): void
     {
         // 先快照子节点：清理过程中会增删节点，直接遍历活的 NodeList 会漏项。
         foreach (iterator_to_array($node->childNodes) as $child) {
             if ($child instanceof DOMElement) {
-                self::sanitizeElement($child);
+                self::sanitizeElement($child, $allowCodeHighlightClasses);
 
                 continue;
             }
@@ -157,7 +162,7 @@ class RichHtmlSanitizer
      * - 不在 ALLOWED_TAGS：剥壳留字，标签去掉、子节点提到原位置，避免正文凭空消失；
      * - 在白名单：逐个过滤属性，再递归处理子节点。
      */
-    private static function sanitizeElement(DOMElement $element): void
+    private static function sanitizeElement(DOMElement $element, bool $allowCodeHighlightClasses = false): void
     {
         $tagName = strtolower($element->tagName);
 
@@ -168,21 +173,27 @@ class RichHtmlSanitizer
         }
 
         if (! in_array($tagName, self::ALLOWED_TAGS, true)) {
-            self::walk($element);
+            self::walk($element, $allowCodeHighlightClasses);
             self::unwrap($element);
 
             return;
         }
 
         foreach (iterator_to_array($element->attributes ?? []) as $attribute) {
-            self::cleanAttribute($element, $tagName, (string) $attribute->nodeName, (string) $attribute->nodeValue);
+            self::cleanAttribute(
+                $element,
+                $tagName,
+                (string) $attribute->nodeName,
+                (string) $attribute->nodeValue,
+                $allowCodeHighlightClasses
+            );
         }
 
         if ($tagName === 'a') {
             self::enforceLinkOpenerSafety($element);
         }
 
-        self::walk($element);
+        self::walk($element, $allowCodeHighlightClasses);
     }
 
     /**
@@ -233,9 +244,31 @@ class RichHtmlSanitizer
      * @param  string  $tagName  所属标签名（小写），img 的 src 协议要求比 a 的 href 更严
      * @param  string  $rawName  属性原始名，移除时必须用它而不是小写化后的名字
      */
-    private static function cleanAttribute(DOMElement $element, string $tagName, string $rawName, string $value): void
-    {
+    private static function cleanAttribute(
+        DOMElement $element,
+        string $tagName,
+        string $rawName,
+        string $value,
+        bool $allowCodeHighlightClasses = false,
+    ): void {
         $name = strtolower($rawName);
+
+        // 可信文档按需放行严格代码高亮 class（hljs* / language-*），其余 class 与所有 id/name 一律剔除。
+        if ($allowCodeHighlightClasses && $name === 'class') {
+            $tokens = preg_split('/\s+/', trim($value)) ?: [];
+            $kept = array_values(array_filter(
+                $tokens,
+                static fn (string $token): bool => preg_match(self::CODE_HIGHLIGHT_CLASS_PATTERN, $token) === 1
+            ));
+
+            if ($kept === []) {
+                $element->removeAttribute($rawName);
+            } else {
+                $element->setAttribute($rawName, implode(' ', $kept));
+            }
+
+            return;
+        }
 
         // on* 事件属性是本次修复的核心目标，单独前置判断，不依赖白名单的完备性。
         if (str_starts_with($name, 'on') || ! in_array($name, self::ALLOWED_ATTRS, true)) {

@@ -376,7 +376,8 @@ class RainbowClient implements SocialLoginProvider
             ];
         } catch (\Throwable $exception) {
             Log::warning('[social.rainbow] 聚合登录健康检查失败', [
-                'message' => SecretLogData::text($exception->getMessage()),
+                'endpoint' => OutboundEndpointPolicy::maskUrl($probeUrl),
+                'message' => SecretLogData::text($this->maskUrlsInMessage($exception->getMessage())),
                 'exception' => $exception::class,
             ]);
 
@@ -446,7 +447,8 @@ class RainbowClient implements SocialLoginProvider
             Log::warning('[social.rainbow] 聚合登录请求失败', [
                 'act' => $params['act'] ?? '',
                 'type' => $params['type'] ?? '',
-                'message' => SecretLogData::text($exception->getMessage()),
+                'endpoint' => OutboundEndpointPolicy::maskUrl($url),
+                'message' => SecretLogData::text($this->maskUrlsInMessage($exception->getMessage())),
                 'exception' => $exception::class,
             ]);
 
@@ -525,5 +527,17 @@ class RainbowClient implements SocialLoginProvider
         }
 
         return $normalized;
+    }
+
+    /**
+     * 剥离异常消息内嵌 URL 的查询串（防止 appkey / code 等参数经 Guzzle/cURL 异常落盘）。
+     */
+    private function maskUrlsInMessage(string $message): string
+    {
+        return preg_replace_callback(
+            '#https?://[^\s"\'<>]+#i',
+            static fn (array $matches): string => OutboundEndpointPolicy::maskUrl($matches[0]),
+            $message
+        ) ?? $message;
     }
 }
