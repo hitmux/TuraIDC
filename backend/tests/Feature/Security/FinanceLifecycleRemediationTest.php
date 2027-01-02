@@ -284,6 +284,18 @@ final class FinanceLifecycleRemediationTest extends TestCase
             'due_date' => now()->addDay(),
         ]);
 
+        Payment::query()->create([
+            'payment_no' => Payment::generatePaymentNo(),
+            'user_id' => (int) $user->id,
+            'order_id' => (int) $order->id,
+            'invoice_id' => (int) $invoice->id,
+            'gateway' => PaymentGatewayCode::ALIPAY,
+            'gateway_key' => PaymentGatewayCode::ALIPAY,
+            'amount' => '30.00',
+            'status' => PaymentStatus::SUCCESS,
+            'paid_at' => now(),
+        ]);
+
         $service = Service::query()->create([
             'user_id' => (int) $user->id,
             'product_id' => (int) $product->id,
@@ -305,8 +317,9 @@ final class FinanceLifecycleRemediationTest extends TestCase
             ->andReturnTrue();
         $this->app->instance(ServiceSuspensionService::class, $suspensionMock);
 
-        $result = app(UserService::class)->refundService($user, (int) $service->id, [
+        $result = app(UserService::class)->refundService($user->fresh(), (int) $service->id, [
             'refund_method' => 'balance',
+            'amount' => '30.00',
             'remark' => 'SEC-008 全额退款退订',
         ], ['operator_id' => 1, 'operator_name' => 'tester', 'ip_address' => '127.0.0.1'], enforceResourceGuard: false);
 
