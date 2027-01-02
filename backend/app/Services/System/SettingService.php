@@ -222,8 +222,7 @@ class SettingService
             $failMode = 'open';
         }
 
-        $storedApiKey = trim((string) $pick('ffraud_api_key'));
-        $apiKey = $storedApiKey !== '' ? $storedApiKey : $defaults['ffraud_api_key'];
+        $apiKey = trim((string) $pick('ffraud_api_key'));
 
         return [
             'enabled' => $asBool($pick('ffraud_enabled'), $defaults['ffraud_enabled']),
@@ -496,6 +495,20 @@ class SettingService
         if ($isBasicGroup) {
             ContentPublishedCacheVersion::bump();
         }
+    }
+
+    /**
+     * 显式清空指定敏感配置（写入空字符串覆盖存储值与环境变量回退，绕过常规保存时的空值保护）。
+     */
+    public function clearSensitiveSetting(string $group, string $key): void
+    {
+        $normalizedGroup = strtolower(trim($group));
+        $normalizedKey = strtolower(trim($key));
+        if ($normalizedGroup === '' || $normalizedKey === '' || ! Setting::isSensitiveKey($normalizedKey)) {
+            return;
+        }
+
+        Setting::setValue($normalizedGroup, $normalizedKey, '');
     }
 
     public function revealSensitiveSetting(string $group, string $key): array

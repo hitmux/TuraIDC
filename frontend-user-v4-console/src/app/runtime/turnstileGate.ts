@@ -139,6 +139,13 @@ export function loadTurnstileSdk(timeoutMs = 15000): Promise<TurnstileApi> {
 
   sdkPromise = new Promise<TurnstileApi>((resolve, reject) => {
     let settled = false;
+    let scriptEl: HTMLScriptElement | null = null;
+    const resetFailedScript = () => {
+      if (scriptEl?.parentNode) {
+        scriptEl.parentNode.removeChild(scriptEl);
+      }
+      sdkPromise = null;
+    };
     const finish = (cb: () => void) => {
       if (settled) return;
       settled = true;
@@ -148,7 +155,7 @@ export function loadTurnstileSdk(timeoutMs = 15000): Promise<TurnstileApi> {
 
     const timer = window.setTimeout(() => {
       finish(() => {
-        sdkPromise = null;
+        resetFailedScript();
         reject(new Error('Cloudflare Turnstile 加载超时，请检查网络或重试'));
       });
     }, timeoutMs);
@@ -158,7 +165,7 @@ export function loadTurnstileSdk(timeoutMs = 15000): Promise<TurnstileApi> {
         if (window.turnstile) {
           resolve(window.turnstile);
         } else {
-          sdkPromise = null;
+          resetFailedScript();
           reject(new Error('Cloudflare Turnstile 组件未正确加载'));
         }
       });
@@ -166,19 +173,21 @@ export function loadTurnstileSdk(timeoutMs = 15000): Promise<TurnstileApi> {
 
     const onError = () => {
       finish(() => {
-        sdkPromise = null;
+        resetFailedScript();
         reject(new Error('Cloudflare Turnstile 脚本加载失败，请稍后重试'));
       });
     };
 
     const existing = document.querySelector<HTMLScriptElement>('script[data-turnstile-sdk="v0"]');
     if (existing) {
+      scriptEl = existing;
       existing.addEventListener('load', onLoad, { once: true });
       existing.addEventListener('error', onError, { once: true });
       return;
     }
 
     const script = document.createElement('script');
+    scriptEl = script;
     script.src = DEFAULT_SDK_URL;
     script.async = true;
     script.defer = true;

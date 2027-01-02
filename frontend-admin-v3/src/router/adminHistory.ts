@@ -5,7 +5,7 @@ type HistoryLocation = RouterHistory['location'];
 type NavigationCallback = Parameters<RouterHistory['listen']>[0];
 
 const INTERNAL_ADMIN_PREFIX = '/admin';
-const UNMATCHED_HIDDEN_PATH = '/__hidden_admin_not_found__';
+export const UNMATCHED_HIDDEN_PATH = '/__hidden_admin_not_found__';
 
 /**
  * 归一化隐藏管理入口前缀：

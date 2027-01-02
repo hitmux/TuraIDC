@@ -304,7 +304,7 @@ class TurnstileCaptchaService
 
             $expectedAction = $this->stringFrom($payload, ['_expected_action']);
             $returnedAction = trim((string) ($data['action'] ?? ''));
-            if ($expectedAction !== '' && $returnedAction !== '' && $returnedAction !== $expectedAction) {
+            if ($expectedAction !== '' && $returnedAction !== $expectedAction) {
                 Log::info('[captcha:turnstile] siteverify action mismatch', [
                     'expected_action' => $expectedAction,
                     'returned_action' => $returnedAction,
@@ -961,11 +961,22 @@ JS;
     /**
      * @param  array<string, mixed>  $config
      */
+    private function hasDedicatedRegisterPair(array $config): bool
+    {
+        return trim((string) ($config['register_site_key'] ?? '')) !== ''
+            && trim((string) ($config['register_secret_key'] ?? '')) !== '';
+    }
+
+    /**
+     * @param  array<string, mixed>  $config
+     */
     private function effectiveRegisterSiteKey(array $config): string
     {
-        $dedicated = trim((string) ($config['register_site_key'] ?? ''));
+        if (! $this->registerInteractiveEnabled($config) || ! $this->hasDedicatedRegisterPair($config)) {
+            return $this->siteKey($config);
+        }
 
-        return $dedicated !== '' ? $dedicated : $this->siteKey($config);
+        return trim((string) ($config['register_site_key'] ?? ''));
     }
 
     /**
@@ -973,9 +984,11 @@ JS;
      */
     private function effectiveRegisterSecretKey(array $config): string
     {
-        $dedicated = trim((string) ($config['register_secret_key'] ?? ''));
+        if (! $this->registerInteractiveEnabled($config) || ! $this->hasDedicatedRegisterPair($config)) {
+            return $this->secretKey($config);
+        }
 
-        return $dedicated !== '' ? $dedicated : $this->secretKey($config);
+        return trim((string) ($config['register_secret_key'] ?? ''));
     }
 
     /**
@@ -985,10 +998,7 @@ JS;
      */
     private function shouldUseRegisterWidget(array $config, string $scene, string $widgetScope): bool
     {
-        $hasDedicatedPair = trim((string) ($config['register_site_key'] ?? '')) !== ''
-            && trim((string) ($config['register_secret_key'] ?? '')) !== '';
-
-        if (! $hasDedicatedPair) {
+        if (! $this->registerInteractiveEnabled($config) || ! $this->hasDedicatedRegisterPair($config)) {
             return false;
         }
 

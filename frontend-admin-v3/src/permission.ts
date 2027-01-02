@@ -9,7 +9,7 @@ import { acceptAdminSession, ensureAdminSession, getAdminSessionState } from '@/
 import { hasPermissionInList } from '@/constants/permissions';
 import { t } from '@/locales';
 import router from '@/router';
-import { normalizeInternalAdminRedirect } from '@/router/adminHistory';
+import { normalizeInternalAdminRedirect, UNMATCHED_HIDDEN_PATH } from '@/router/adminHistory';
 import { getPermissionStore, useUserStore } from '@/store';
 import type { UserInfo } from '@/types/interface';
 import { resolveAdminHomePath } from '@/utils/route/adminHome';
@@ -23,6 +23,14 @@ NProgress.configure({ showSpinner: false });
 
 router.beforeEach(async (to, from, next) => {
   NProgress.start();
+
+  // 自定义隐藏管理入口模式下，未命中外部隐藏前缀的路径直接渲染 404，
+  // 绝不跳往 /admin/login，避免重定向把隐藏前缀暴露在浏览器地址栏。
+  if (to.path === UNMATCHED_HIDDEN_PATH) {
+    next();
+    NProgress.done();
+    return;
+  }
 
   const permissionStore = getPermissionStore();
   const { whiteListRouters } = permissionStore;

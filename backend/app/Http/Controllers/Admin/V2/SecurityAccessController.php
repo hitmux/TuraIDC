@@ -105,9 +105,8 @@ class SecurityAccessController extends Controller
             $payload['ffraud_ip_max_fraud_score'] = (string) (int) $request->validated('ffraud_ip_max_fraud_score');
         }
 
-        if ($request->boolean('ffraud_clear_api_key')) {
-            $payload['ffraud_api_key'] = '';
-        } elseif ($request->exists('ffraud_api_key')) {
+        $clearFfraudApiKey = $request->boolean('ffraud_clear_api_key');
+        if (! $clearFfraudApiKey && $request->exists('ffraud_api_key')) {
             $rawKey = (string) ($request->validated('ffraud_api_key') ?? '');
             SubmittedSecret::rejectMask($rawKey);
             if (trim($rawKey) !== '') {
@@ -117,6 +116,10 @@ class SecurityAccessController extends Controller
 
         if ($payload !== []) {
             $this->settings->saveGroupSettings(SettingService::SECURITY_ACCESS_GROUP, $payload);
+        }
+
+        if ($clearFfraudApiKey) {
+            $this->settings->clearSensitiveSetting(SettingService::SECURITY_ACCESS_GROUP, 'ffraud_api_key');
         }
 
         return $this->success([

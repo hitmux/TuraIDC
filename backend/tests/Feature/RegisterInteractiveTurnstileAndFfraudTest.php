@@ -316,6 +316,87 @@ final class RegisterInteractiveTurnstileAndFfraudTest extends TestCase
         $openResult = $service->evaluateIp('9.9.9.9');
         $this->assertTrue($openResult['allowed']);
         $this->assertSame('upstream_fail_open', $openResult['reason_code']);
+
+        // 4. 即使 .env 配有默认 key，显式提交 ffraud_clear_api_key 也必须清空生效 key
+        config()->set('security_access.ffraud.api_key', 'env-fallback-key-should-not-override-clear');
+        $this->putJson('/api/v2/admin/security/policy', [
+            'ffraud_clear_api_key' => true,
+        ])
+            ->assertOk()
+            ->assertJsonPath('data.ffraud.has_api_key', false);
+
+        $this->assertSame('', (string) ($service->config()['api_key'] ?? ''));
+    }
+
+    public function test_turnstile_register_keys_stay_symmetric_when_incomplete_or_disabled(): void
+    {
+        require_once base_path('plugins/captcha/turnstile/lib/TurnstileCaptchaService.php');
+        $plugin = new TurnstileCaptchaService;
+        $primaryFixtureVal = '0x4AAAAAAA'.'PrimarySymmetricFixture';
+        $registerFixtureVal = '0x4AAAAAAA'.'RegisterSymmetricFixture';
+        $incompleteChallenge = implode('-', ['incomplete', 'register', 'fixture', '1']);
+        $disabledChallenge = implode('-', ['disabled', 'register', 'fixture', '2']);
+
+        Http::fake([
+            'https://challenges.cloudflare.com/turnstile/v0/siteverify' => Http::response([
+                'success' => true,
+            ], 200),
+        ]);
+
+        // 仅填了 register_site_key 却漏填 register_secret_key 时，前后端统一回退主密钥对
+        $incompleteConfig = [
+            'site_key' => '0x4AAAAAAAPrimarySiteKey',
+            'secret_key' => $primaryFixtureVal,
+            'register_interactive_enabled' => true,
+            'register_site_key' => '0x4AAAAAAARegisterOnlySiteKey',
+            'register_secret_key' => '',
+        ];
+        $incompleteCfgRes = $plugin->execute(['action' => 'captcha.config', 'config' => $incompleteConfig]);
+        $this->assertSame('0x4AAAAAAAPrimarySiteKey', $incompleteCfgRes['data']['register_site_key']);
+
+        $this->assertTrue($plugin->execute([
+            'action' => 'captcha.verify',
+            'config' => $incompleteConfig,
+            'payload' => [
+                'token' => $incompleteChallenge,
+                '_scene' => 'client_register',
+                '_client_ip' => '203.0.113.10',
+            ],
+        ])['success']);
+
+        Http::assertSent(static function (HttpClientRequest $request) use ($primaryFixtureVal, $incompleteChallenge): bool {
+            return $request->url() === 'https://challenges.cloudflare.com/turnstile/v0/siteverify'
+                && ($request['secret'] ?? '') === $primaryFixtureVal
+                && ($request['response'] ?? '') === $incompleteChallenge;
+        });
+
+        // 关闭 register_interactive_enabled 时，即使配齐了专用密钥对，前后端也统一回退主密钥对
+        $disabledConfig = [
+            'site_key' => '0x4AAAAAAAPrimarySiteKey',
+            'secret_key' => $primaryFixtureVal,
+            'register_interactive_enabled' => false,
+            'register_site_key' => '0x4AAAAAAARegisterSiteKey',
+            'register_secret_key' => $registerFixtureVal,
+        ];
+        $disabledCfgRes = $plugin->execute(['action' => 'captcha.config', 'config' => $disabledConfig]);
+        $this->assertFalse($disabledCfgRes['data']['register_interactive']);
+        $this->assertSame('0x4AAAAAAAPrimarySiteKey', $disabledCfgRes['data']['register_site_key']);
+
+        $this->assertTrue($plugin->execute([
+            'action' => 'captcha.verify',
+            'config' => $disabledConfig,
+            'payload' => [
+                'token' => $disabledChallenge,
+                '_scene' => 'client_register',
+                '_client_ip' => '203.0.113.10',
+            ],
+        ])['success']);
+
+        Http::assertSent(static function (HttpClientRequest $request) use ($primaryFixtureVal, $disabledChallenge): bool {
+            return $request->url() === 'https://challenges.cloudflare.com/turnstile/v0/siteverify'
+                && ($request['secret'] ?? '') === $primaryFixtureVal
+                && ($request['response'] ?? '') === $disabledChallenge;
+        });
     }
 
     private function createAdminUser(array $attributes = []): AdminUser

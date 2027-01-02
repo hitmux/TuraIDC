@@ -183,6 +183,53 @@ final class AuthPageTurnstileGateTest extends TestCase
             ->assertJsonPath('code', 0);
     }
 
+    public function test_turnstile_auth_gate_rejects_empty_or_mismatched_action_tokens(): void
+    {
+        $user = $this->createClientUser();
+        $plainToken = $user->createToken('client-token-action-check')->plainTextToken;
+
+        $emptyActionCode = implode('-', ['empty', 'action', 'verify', '001']);
+        $wrongActionCode = implode('-', ['wrong', 'action', 'verify', '002']);
+
+        Http::fake([
+            'https://challenges.cloudflare.com/turnstile/v0/siteverify' => static function (HttpClientRequest $request) use ($emptyActionCode, $wrongActionCode) {
+                $token = (string) ($request['response'] ?? '');
+                if ($token === $emptyActionCode) {
+                    return Http::response([
+                        'success' => true,
+                        'action' => '',
+                    ], 200);
+                }
+                if ($token === $wrongActionCode) {
+                    return Http::response([
+                        'success' => true,
+                        'action' => 'client_login',
+                    ], 200);
+                }
+
+                return Http::response(['success' => false], 200);
+            },
+        ]);
+
+        // 无 action 的普通登录页 token 不得绕过需登录界面门禁（期望 action=client_console）
+        $this->withHeader('Authorization', 'Bearer '.$plainToken)
+            ->postJson('/api/v2/client/auth/turnstile-verify', [
+                'token' => $emptyActionCode,
+            ])
+            ->assertStatus(422);
+
+        $this->withHeader('Authorization', 'Bearer '.$plainToken)
+            ->postJson('/api/v2/client/auth/turnstile-verify', [
+                'token' => $wrongActionCode,
+            ])
+            ->assertStatus(422);
+
+        $this->withHeader('Authorization', 'Bearer '.$plainToken)
+            ->getJson('/api/v2/client/orders')
+            ->assertStatus(403)
+            ->assertJsonPath('code', AuthPageTurnstileGateService::REQUIRED_ERROR_CODE);
+    }
+
     private function createClientUser(array $attributes = []): User
     {
         $suffix = bin2hex(random_bytes(4));

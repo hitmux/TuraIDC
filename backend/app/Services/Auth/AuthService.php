@@ -1420,6 +1420,10 @@ class AuthService
                     throw new BusinessException('账号已被禁用', 40300, 403);
                 }
 
+                if (! EnforceAdminIpAllowlist::isAllowedAdminUsername((string) $lockedAdmin->username)) {
+                    throw new BusinessException('当前管理员账号无权登录管理后台', 40300, 403);
+                }
+
                 // 两步验证：密码已通过，但管理端是权限最高的入口，正式 token 必须等第二因素。
                 // 挑战阶段不写 last_login、不写 admin.login 日志——那都是「真正登进来」的语义，
                 // 第二步失败时不能留下「登录成功」的痕迹。
@@ -1606,6 +1610,12 @@ class AuthService
 
                     if ((int) $lockedAdmin->status !== 1) {
                         throw new BusinessException('账号已被禁用', 40300, 403);
+                    }
+
+                    if (! EnforceAdminIpAllowlist::isAllowedAdminUsername((string) $lockedAdmin->username)) {
+                        $this->loginChallengeService->forget($challengeToken);
+
+                        throw new BusinessException('当前管理员账号无权登录管理后台', 40300, 403);
                     }
 
                     if ($issuedPasswordDigest !== ''
