@@ -41,7 +41,15 @@ server {
     server_name api.example.com;
     server_tokens off;
 
-    return 301 https://$host$request_uri;
+    return 301 https://api.example.com$request_uri;
+}
+
+server {
+    listen 80 default_server;
+    server_name _;
+    server_tokens off;
+
+    return 421;
 }
 
 server {
@@ -98,6 +106,9 @@ server {
                       application/xml image/svg+xml;
 
     # ---- 显式封堵内部子系统控制面（/api/internal/v1/* 仅允许同机 127.0.0.1:8080 回环访问） ----
+    location = /api/internal {
+        return 404;
+    }
     location ^~ /api/internal/ {
         return 404;
     }

@@ -196,6 +196,12 @@ https://api.example.com:443 {
 		`
 	}
 
+	# 显式封堵内部子系统控制面与直访 index.php（与 Coraza phase:1 规则 100122 双保险）
+	@internal_or_front_controller path_regexp (?i)^/+(?:api/internal|index\.php)(?:/|$)
+	handle @internal_or_front_controller {
+		respond "Not Found" 404
+	}
+
 	# VNC WebSocket 中继：禁用缓冲并对齐 3600s 超时
 	@vnc path /ws/vnc /ws/vnc/*
 	handle @vnc {
@@ -265,14 +271,22 @@ https://www.example.com:443 {
 		`
 	}
 
-	reverse_proxy http://127.0.0.1:10081 {
-		header_up Host www.example.com
-		import l3_clean_proxy_headers
-		transport http {
-			dial_timeout 5s
-			response_header_timeout 60s
-			keepalive 60s
-			keepalive_idle_conns 64
+	# 禁止公网访问前端 Source Map（与 25-turaidc-readonly-frontend.conf 规则 100252 双保险）
+	@source_map path_regexp (?i)\.map(?:\.(?:gz|br))?$
+	handle @source_map {
+		respond "Not Found" 404
+	}
+
+	handle {
+		reverse_proxy http://127.0.0.1:10081 {
+			header_up Host www.example.com
+			import l3_clean_proxy_headers
+			transport http {
+				dial_timeout 5s
+				response_header_timeout 60s
+				keepalive 60s
+				keepalive_idle_conns 64
+			}
 		}
 	}
 }
@@ -314,14 +328,22 @@ https://console.example.com:443 {
 		`
 	}
 
-	reverse_proxy http://127.0.0.1:10082 {
-		header_up Host console.example.com
-		import l3_clean_proxy_headers
-		transport http {
-			dial_timeout 5s
-			response_header_timeout 60s
-			keepalive 60s
-			keepalive_idle_conns 64
+	# 禁止公网访问前端 Source Map（与 25-turaidc-readonly-frontend.conf 规则 100252 双保险）
+	@source_map path_regexp (?i)\.map(?:\.(?:gz|br))?$
+	handle @source_map {
+		respond "Not Found" 404
+	}
+
+	handle {
+		reverse_proxy http://127.0.0.1:10082 {
+			header_up Host console.example.com
+			import l3_clean_proxy_headers
+			transport http {
+				dial_timeout 5s
+				response_header_timeout 60s
+				keepalive 60s
+				keepalive_idle_conns 64
+			}
 		}
 	}
 }
@@ -371,14 +393,22 @@ https://admin.example.com:443 {
 		`
 	}
 
-	reverse_proxy http://127.0.0.1:10083 {
-		header_up Host admin.example.com
-		import l3_clean_proxy_headers
-		transport http {
-			dial_timeout 5s
-			response_header_timeout 60s
-			keepalive 60s
-			keepalive_idle_conns 32
+	# 禁止公网访问前端 Source Map（与 25-turaidc-readonly-frontend.conf 规则 100252 双保险）
+	@source_map path_regexp (?i)\.map(?:\.(?:gz|br))?$
+	handle @source_map {
+		respond "Not Found" 404
+	}
+
+	handle {
+		reverse_proxy http://127.0.0.1:10083 {
+			header_up Host admin.example.com
+			import l3_clean_proxy_headers
+			transport http {
+				dial_timeout 5s
+				response_header_timeout 60s
+				keepalive 60s
+				keepalive_idle_conns 32
+			}
 		}
 	}
 }

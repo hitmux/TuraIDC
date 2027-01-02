@@ -1,7 +1,7 @@
 ---
 source: guide/deploy/bare-metal.md
-sourceHash: ef73237484499c764ef800c3f32a80e9abaa99efe5a29de4bb07c3a2b05cd951
-translatedAt: 2026-12-26
+sourceHash: 343779409309abb24026c70eebebada76ec4de92a07484b61e35f52ad4e57765
+translatedAt: 2027-01-02
 ---
 
 # Bare-Metal Source Deployment
@@ -374,6 +374,15 @@ server {
     add_header Referrer-Policy $turaidc_backend_api_referrer_policy always;
     add_header Permissions-Policy $turaidc_backend_api_permissions_policy always;
 
+    # Explicitly block the internal subsystem control plane from L2/L3 ingress (127.0.0.1:10080 -> 127.0.0.1:8080);
+    # local Go sidecars (turaidc-edge) connect directly to the dedicated 127.0.0.1:8089 internal control-plane block below
+    location = /api/internal {
+        return 404;
+    }
+    location ^~ /api/internal/ {
+        return 404;
+    }
+
     # VNC WebSocket is forwarded only by the API site to the internal Relay
     location ^~ /ws/vnc {
         proxy_http_version 1.1;
@@ -445,6 +454,51 @@ server {
 
     location ~ /\.(?!well-known) {
         deny all;
+    }
+}
+
+# Dedicated loopback-only internal control-plane server block (for local Go sidecar turaidc-edge calls to /api/internal/v1/*;
+# in inverted WAF loopback mode, 127.0.0.1:8080 serves public origin traffic from SafeLine :10080, so use 127.0.0.1:8089
+# for physical isolation; in standalone TLS mode this matches the bottom 127.0.0.1:8080 block in deploy/nginx/backend-api.conf.example)
+server {
+    listen 127.0.0.1:8089;
+    server_name 127.0.0.1 localhost api.example.com;
+    server_tokens off;
+    root /opt/turaidc/backend/public;
+    index index.php;
+
+    allow 127.0.0.1;
+    deny all;
+
+    location = /api/health {
+        try_files $uri /index.php?$query_string;
+    }
+
+    location = /api/ready {
+        try_files $uri /index.php?$query_string;
+    }
+
+    location ^~ /api/internal/v1/ {
+        try_files $uri /index.php?$query_string;
+    }
+
+    location ~ ^/index\.php(/|$) {
+        fastcgi_pass unix:/run/php-fpm/www.sock;
+        fastcgi_split_path_info ^(.+\.php)(/.*)$;
+        include fastcgi_params;
+        fastcgi_param REMOTE_ADDR 127.0.0.1;
+        fastcgi_param HTTP_X_FORWARDED_FOR 127.0.0.1;
+        fastcgi_param HTTP_X_FORWARDED_PROTO https;
+        fastcgi_param HTTP_X_FORWARDED_PORT 443;
+        fastcgi_param HTTPS on;
+        fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
+        fastcgi_param PATH_INFO $fastcgi_path_info;
+        fastcgi_param HTTP_PROXY "";
+        fastcgi_index index.php;
+    }
+
+    location / {
+        return 404;
     }
 }
 ```
@@ -631,10 +685,10 @@ restorecon -Rv /opt/turaidc
 
 ### 7.2 Register Port Labels (`http_port_t`)
 
-Register internal Nginx ports (`8080`, `8081`, `8082`, `8083`), VNC Relay (`8100`), and local SafeLine loopback ports (`10080~10083`) as `http_port_t`. On CentOS Stream 10, port `8080` defaults to `http_cache_port_t`, so try `-m` (modify) before `-a` (add):
+Register internal Nginx ports (`8080`, `8081`, `8082`, `8083`), the dedicated internal control-plane port (`8089`), VNC Relay (`8100`), and local SafeLine loopback ports (`10080~10083`) as `http_port_t`. On CentOS Stream 10, port `8080` defaults to `http_cache_port_t`, so try `-m` (modify) before `-a` (add):
 
 ```bash
-for port in 8080 8081 8082 8083 8100 10080 10081 10082 10083; do
+for port in 8080 8081 8082 8083 8089 8100 10080 10081 10082 10083; do
   semanage port -m -t http_port_t -p tcp "$port" 2>/dev/null || \
     semanage port -a -t http_port_t -p tcp "$port"
 done
@@ -726,9 +780,11 @@ install -d -m 0750 /etc/turaidc
 install -m 0640 -o root -g nginx /opt/turaidc/deploy/systemd/edge.env.example /etc/turaidc/edge.env
 # Edit /etc/turaidc/edge.env and verify at least these two values:
 #   INTERNAL_SUBSYSTEM_SECRET (set to the same 32+ byte random value as backend/.env)
-#   VNC_RELAY_INTERNAL_API_BASE=http://127.0.0.1:8080
-# (Under bare-metal loopback topology, internal API Nginx listens on 127.0.0.1:8080; if ops-agent is enabled,
-#  also point OPS_AGENT_HEALTH_URL / OPS_AGENT_READY_URL / OPS_AGENT_FLUSH_IP_BAN_URL to http://127.0.0.1:8080)
+#   VNC_RELAY_INTERNAL_API_BASE=http://127.0.0.1:8089
+# (In inverted WAF loopback mode, 127.0.0.1:8080 serves SafeLine :10080 traffic and returns 404 for /api/internal,
+#  so local Go sidecars connect to the dedicated internal control-plane port http://127.0.0.1:8089; in standalone TLS
+#  mode this corresponds to http://127.0.0.1:8080 in deploy/nginx/backend-api.conf.example. If ops-agent is enabled,
+#  also point OPS_AGENT_HEALTH_URL / OPS_AGENT_READY_URL / OPS_AGENT_FLUSH_IP_BAN_URL to the same internal endpoint)
 
 # 3) Install and start systemd units (default user/group is nginx:nginx for CentOS Stream 10)
 install -m 644 /opt/turaidc/deploy/systemd/turaidc-scheduler-liveness.service /etc/systemd/system/

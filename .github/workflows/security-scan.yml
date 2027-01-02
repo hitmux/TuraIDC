@@ -128,7 +128,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: backend/storage/framework/cache/psalm
-          key: psalm-taint-${{ runner.os }}-${{ hashFiles('backend/psalm-taint.xml', 'backend/composer.lock') }}
+          key: psalm-taint-${{ runner.os }}-${{ hashFiles('backend/psalm-taint.xml', 'backend/psalm-stubs/laravel-taint-sources.php', 'backend/composer.lock') }}
           restore-keys: |
             psalm-taint-${{ runner.os }}-
 
@@ -139,7 +139,7 @@ jobs:
       - name: Install standalone Psalm (isolated from backend/composer.lock)
         run: |
           mkdir -p "${RUNNER_TEMP}/psalm-tool"
-          composer --working-dir="${RUNNER_TEMP}/psalm-tool" require vimeo/psalm:^7.60 --no-interaction --no-progress
+          composer --working-dir="${RUNNER_TEMP}/psalm-tool" require vimeo/psalm:7.63.0 --no-interaction --no-progress
 
       - name: Generate ephemeral APP_KEY for Psalm bootstrap
         run: echo "APP_KEY=base64:$(openssl rand -base64 32 | tr -d '\n')" >> "$GITHUB_ENV"

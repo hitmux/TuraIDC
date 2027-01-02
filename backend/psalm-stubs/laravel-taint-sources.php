@@ -117,10 +117,23 @@ namespace App\Support {
     class OutboundEndpointPolicy
     {
         /**
-         * 经由 OutboundEndpointPolicy 校验后的目标 URL 解除 SSRF 污点。
+         * 经由 OutboundEndpointPolicy::validate 校验后的目标 URL 解除 SSRF 污点。
+         *
+         * @param  list<string>  $allowedHosts
+         * @return array{url: string, host: string, port: int, addresses: list<string>, curl_resolve: list<string>}
          *
          * @psalm-taint-escape ssrf
          */
-        public static function assertAllowedUrl(string $url, array $options = []): array {}
+        public static function validate(string $url, bool $httpsOnly = true, array $allowedHosts = []): array {}
+
+        /**
+         * 经由 OutboundEndpointPolicy::httpOptions 校验后的出站请求选项解除 SSRF 污点。
+         *
+         * @param  list<string>  $allowedHosts
+         * @return array<string, mixed>
+         *
+         * @psalm-taint-escape ssrf
+         */
+        public static function httpOptions(string $url, bool $httpsOnly = true, array $allowedHosts = []): array {}
     }
 }

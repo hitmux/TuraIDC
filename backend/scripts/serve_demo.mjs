@@ -10,7 +10,7 @@
  *
  * 用法：node backend/scripts/serve_demo.mjs [--port=4190] [--root=demo/dist]
  */
-import { createReadStream, statSync } from 'node:fs';
+import { createReadStream, realpathSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -21,7 +21,7 @@ const repositoryRoot = path.resolve(scriptDirectory, '..', '..');
 const args = process.argv.slice(2);
 const port = Number((args.find((item) => item.startsWith('--port=')) ?? '--port=4190').slice('--port='.length));
 const rootArgument = (args.find((item) => item.startsWith('--root=')) ?? '').slice('--root='.length);
-const root = path.resolve(repositoryRoot, rootArgument || path.join('demo', 'dist'));
+const defaultRoot = path.resolve(repositoryRoot, rootArgument || path.join('demo', 'dist'));
 
 const mimeTypes = {
   '.html': 'text/html; charset=utf-8',
@@ -44,52 +44,97 @@ const mimeTypes = {
   '.map': 'application/json; charset=utf-8',
 };
 
-function resolveFile(urlPath) {
-  const decoded = decodeURIComponent(urlPath.split('?')[0].split('#')[0]);
-  const normalized = path.normalize(decoded).replace(/^(\.\.[/\\])+/, '');
-  const absolute = path.join(root, normalized.startsWith(path.sep) ? normalized.slice(1) : normalized);
+function isWithinRoot(targetPath, rootReal) {
+  const rootPrefix = rootReal.endsWith(path.sep) ? rootReal : `${rootReal}${path.sep}`;
+  return targetPath === rootReal || targetPath.startsWith(rootPrefix);
+}
 
-  if (!absolute.startsWith(root)) {
-    return null;
+export function resolveFile(urlPath, rootDir = defaultRoot) {
+  const rawPath = String(urlPath ?? '/').split('?')[0].split('#')[0];
+
+  let decoded;
+  try {
+    decoded = decodeURIComponent(rawPath);
+  } catch {
+    return { status: 400, file: null };
+  }
+
+  if (decoded.includes('\0')) {
+    return { status: 400, file: null };
+  }
+
+  let rootReal;
+  try {
+    rootReal = realpathSync(rootDir);
+  } catch {
+    return { status: 404, file: null };
+  }
+
+  const normalizedRel = decoded.replace(/\\/g, '/').replace(/^\/+/, '');
+  const absolute = path.resolve(rootReal, normalizedRel);
+
+  if (!isWithinRoot(absolute, rootReal)) {
+    return { status: 404, file: null };
   }
 
   const candidates = [absolute, path.join(absolute, 'index.html'), `${absolute}.html`];
 
   for (const candidate of candidates) {
+    if (!isWithinRoot(candidate, rootReal)) {
+      continue;
+    }
+
     try {
-      const stats = statSync(candidate);
+      const realCandidate = realpathSync(candidate);
+      if (!isWithinRoot(realCandidate, rootReal)) {
+        continue;
+      }
+
+      const stats = statSync(realCandidate);
       if (stats.isFile()) {
-        return candidate;
+        return { status: 200, file: realCandidate };
       }
     } catch {
       continue;
     }
   }
 
-  return null;
+  return { status: 404, file: null };
 }
 
-const server = createServer((request, response) => {
-  const file = resolveFile(request.url ?? '/');
+export function createDemoServer(rootDir = defaultRoot) {
+  return createServer((request, response) => {
+    const resolved = resolveFile(request.url ?? '/', rootDir);
 
-  if (!file) {
-    response.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
-    response.end(`404 ${request.url}\n提示：先跑 node backend/scripts/build_demo.mjs`);
-    return;
-  }
+    if (resolved.status === 400) {
+      response.writeHead(400, { 'content-type': 'text/plain; charset=utf-8' });
+      response.end('400 Bad Request');
+      return;
+    }
 
-  response.writeHead(200, {
-    'content-type': mimeTypes[path.extname(file).toLowerCase()] ?? 'application/octet-stream',
-    'cache-control': 'no-store',
+    if (!resolved.file) {
+      response.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
+      response.end(`404 ${request.url}\n提示：先跑 node backend/scripts/build_demo.mjs`);
+      return;
+    }
+
+    response.writeHead(200, {
+      'content-type': mimeTypes[path.extname(resolved.file).toLowerCase()] ?? 'application/octet-stream',
+      'cache-control': 'no-store',
+    });
+    createReadStream(resolved.file).pipe(response);
   });
-  createReadStream(file).pipe(response);
-});
+}
 
-server.listen(port, '127.0.0.1', () => {
-  console.log(`演示站预览：http://127.0.0.1:${port}/`);
-  console.log(`  首页   http://127.0.0.1:${port}/`);
-  console.log(`  用户端 http://127.0.0.1:${port}/user/`);
-  console.log(`  控制台 http://127.0.0.1:${port}/console/`);
-  console.log(`  管理端 http://127.0.0.1:${port}/admin/`);
-  console.log(`根目录：${root}`);
-});
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) {
+  const server = createDemoServer(defaultRoot);
+  server.listen(port, '127.0.0.1', () => {
+    console.log(`演示站预览：http://127.0.0.1:${port}/`);
+    console.log(`  首页   http://127.0.0.1:${port}/`);
+    console.log(`  用户端 http://127.0.0.1:${port}/user/`);
+    console.log(`  控制台 http://127.0.0.1:${port}/console/`);
+    console.log(`  管理端 http://127.0.0.1:${port}/admin/`);
+    console.log(`根目录：${defaultRoot}`);
+  });
+}
