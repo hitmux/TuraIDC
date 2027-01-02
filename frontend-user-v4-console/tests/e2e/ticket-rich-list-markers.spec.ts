@@ -23,6 +23,7 @@ const USER_INFO = {
 };
 
 const TICKET_ID = 9;
+const PLAIN_TICKET_ID = 10;
 
 const TICKET = {
   id: TICKET_ID,
@@ -31,10 +32,34 @@ const TICKET = {
   priority: 'normal',
   department: 'support',
   content: ['<ul>', '<li>出问题的是 9929 线路</li>', '<li>从 21:05 开始丢包</li>', '</ul>'].join('\n'),
+  is_legacy_html: true,
   created_at: '2026-12-19 21:10:00',
   updated_at: '2026-12-19 21:12:00',
   replies: [] as Record<string, unknown>[],
 };
+
+const PLAIN_TICKET = {
+  id: PLAIN_TICKET_ID,
+  subject: '普通工单纯文本安全回归',
+  status: 'open',
+  priority: 'normal',
+  department: 'support',
+  content: '<ul><li>普通文本</li></ul><img src=x onerror=alert(1)>',
+  created_at: '2026-12-19 21:10:00',
+  updated_at: '2026-12-19 21:12:00',
+  replies: [] as Record<string, unknown>[],
+};
+
+const PLAIN_REPLIES = [
+  {
+    id: 902,
+    user_id: 1,
+    is_staff: false,
+    sender_name: 'e2e用户',
+    content: '&amp;amp;lt;img src=x onerror=alert(1)&amp;amp;gt; &#60b&#62plain&#60/b&#62',
+    created_at: '2026-12-19 21:13:00',
+  },
+];
 
 async function mockClientApi(page: Page) {
   await mockClientBrowserSession(page);
@@ -49,6 +74,10 @@ async function mockClientApi(page: Page) {
       return respond({ list: [], total: 0, page: 1, page_size: 100 });
     }
     if (url.pathname.endsWith(`/tickets/${TICKET_ID}`)) return respond({ ticket: TICKET });
+    if (url.pathname.endsWith(`/tickets/${PLAIN_TICKET_ID}/replies`)) {
+      return respond({ list: PLAIN_REPLIES, total: PLAIN_REPLIES.length, page: 1, page_size: 100 });
+    }
+    if (url.pathname.endsWith(`/tickets/${PLAIN_TICKET_ID}`)) return respond({ ticket: PLAIN_TICKET });
     if (url.pathname.endsWith('/notifications/unread-count')) return respond({ count: 0 });
     if (url.pathname.endsWith('/notifications/feed')) return respond({ list: [], unread_count: 0 });
 
@@ -60,7 +89,7 @@ async function mockClientApi(page: Page) {
   );
 }
 
-test('控制台工单富文本正文的清单保留圆点与缩进', async ({ page }) => {
+test('控制台显式历史 HTML 工单的清单保留圆点与缩进', async ({ page }) => {
   await mockClientApi(page);
   await page.goto(`/client/tickets/${TICKET_ID}`, { waitUntil: 'domcontentloaded' });
 
@@ -81,4 +110,17 @@ test('控制台工单富文本正文的清单保留圆点与缩进', async ({ pa
 
   const indent = await list.evaluate((el) => Number.parseFloat(getComputedStyle(el).paddingLeft) || 0);
   expect(indent).toBeGreaterThan(10);
+});
+
+test('控制台普通客户工单正文与回复按纯文本渲染，不自动升级为 v-html', async ({ page }) => {
+  await mockClientApi(page);
+  await page.goto(`/client/tickets/${PLAIN_TICKET_ID}`, { waitUntil: 'domcontentloaded' });
+
+  await expect(page.locator('.message-rich')).toHaveCount(0);
+  const bubbles = page.locator('.message-bubble p');
+  await expect(bubbles).toHaveCount(2);
+  await expect(bubbles.first()).toContainText('<ul><li>普通文本</li></ul><img src=x onerror=alert(1)>');
+  await expect(bubbles.nth(1)).toContainText('&amp;amp;lt;img src=x onerror=alert(1)&amp;amp;gt;');
+  await expect(page.locator('.message-bubble img')).toHaveCount(0);
+  await expect(page.locator('.message-bubble ul')).toHaveCount(0);
 });

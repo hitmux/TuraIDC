@@ -60,6 +60,110 @@ const LINK_URI_ATTRS = new Set(['action', 'href']);
 const IMAGE_URI_ATTRS = new Set(['background', 'poster', 'src']);
 const SAFE_DATA_IMAGE_PATTERN = /^data:image\/(?:png|jpe?g|gif|webp);base64,[a-z0-9+/=]+$/i;
 const PROTOCOL_RELATIVE_PREFIX = /^[/\\]{2}/;
+const ELEMENT_NODE = 1;
+const TEXT_NODE = 3;
+
+interface PreviewDomOps {
+  getNodeType: (this: Node) => number;
+  getParentNode: (this: Node) => Node | null;
+  getChildNodes: (this: Node) => NodeListOf<ChildNode>;
+  removeChild: (this: Node, child: Node) => Node;
+  getTextContent: (this: Node) => string | null;
+  setTextContent: (this: Node, value: string | null) => void;
+  getTagName: (this: Element) => string;
+  getAttributes: (this: Element) => NamedNodeMap;
+  setAttribute: (this: Element, name: string, value: string) => void;
+  removeAttribute: (this: Element, name: string) => void;
+  removeElement?: (this: Element) => void;
+  getInnerHTML: (this: Element) => string;
+  querySelectorAll: (this: ParentNode, selectors: string) => NodeListOf<Element>;
+  FormCtor: (new (...args: never[]) => HTMLFormElement) | null;
+}
+
+/** 按 DOM realm 原型缓存未受 DOM Clobbering 污染的原生 getter/method */
+const previewDomOpsCache = new WeakMap<object, PreviewDomOps>();
+
+function getDescriptorFromChain(target: object | null, prop: string): PropertyDescriptor | null {
+  let proto = target ? Object.getPrototypeOf(target) : null;
+  while (proto) {
+    const desc = Object.getOwnPropertyDescriptor(proto, prop);
+    if (desc) return desc;
+    proto = Object.getPrototypeOf(proto);
+  }
+  return null;
+}
+
+function resolvePreviewDomOps(doc: Document): PreviewDomOps {
+  const probeEl = doc.createElement('div');
+  const cacheKey = Object.getPrototypeOf(probeEl) as object | null;
+  if (cacheKey && previewDomOpsCache.has(cacheKey)) {
+    return previewDomOpsCache.get(cacheKey)!;
+  }
+
+  const probeForm = doc.createElement('form');
+  const formProto = Object.getPrototypeOf(probeForm) as { constructor?: unknown } | null;
+  const textContentDesc = getDescriptorFromChain(probeEl, 'textContent');
+
+  const ops: Partial<PreviewDomOps> = {
+    getNodeType: getDescriptorFromChain(probeEl, 'nodeType')?.get as PreviewDomOps['getNodeType'],
+    getParentNode: getDescriptorFromChain(probeEl, 'parentNode')?.get as PreviewDomOps['getParentNode'],
+    getChildNodes: getDescriptorFromChain(probeEl, 'childNodes')?.get as PreviewDomOps['getChildNodes'],
+    removeChild: getDescriptorFromChain(probeEl, 'removeChild')?.value as PreviewDomOps['removeChild'],
+    getTextContent: textContentDesc?.get as PreviewDomOps['getTextContent'],
+    setTextContent: textContentDesc?.set as PreviewDomOps['setTextContent'],
+    getTagName: getDescriptorFromChain(probeEl, 'tagName')?.get as PreviewDomOps['getTagName'],
+    getAttributes: getDescriptorFromChain(probeEl, 'attributes')?.get as PreviewDomOps['getAttributes'],
+    setAttribute: getDescriptorFromChain(probeEl, 'setAttribute')?.value as PreviewDomOps['setAttribute'],
+    removeAttribute: getDescriptorFromChain(probeEl, 'removeAttribute')?.value as PreviewDomOps['removeAttribute'],
+    removeElement: getDescriptorFromChain(probeEl, 'remove')?.value as PreviewDomOps['removeElement'],
+    getInnerHTML: getDescriptorFromChain(probeEl, 'innerHTML')?.get as PreviewDomOps['getInnerHTML'],
+    querySelectorAll: getDescriptorFromChain(probeEl, 'querySelectorAll')?.value as PreviewDomOps['querySelectorAll'],
+    FormCtor:
+      (typeof HTMLFormElement !== 'undefined' ? HTMLFormElement : null) ||
+      (formProto && typeof formProto.constructor === 'function'
+        ? (formProto.constructor as PreviewDomOps['FormCtor'])
+        : null),
+  };
+
+  if (
+    !ops.getNodeType ||
+    !ops.getParentNode ||
+    !ops.getChildNodes ||
+    !ops.removeChild ||
+    !ops.getTextContent ||
+    !ops.setTextContent ||
+    !ops.getTagName ||
+    !ops.getAttributes ||
+    !ops.setAttribute ||
+    !ops.removeAttribute ||
+    !ops.getInnerHTML ||
+    !ops.querySelectorAll
+  ) {
+    throw new Error('DOM prototype descriptors unavailable');
+  }
+
+  const resolved = ops as PreviewDomOps;
+  if (cacheKey) {
+    previewDomOpsCache.set(cacheKey, resolved);
+  }
+  return resolved;
+}
+
+function removeNodeSafely(node: Node, ops: PreviewDomOps): void {
+  const parent = ops.getParentNode.call(node);
+  if (parent) {
+    ops.removeChild.call(parent, node);
+  } else if (ops.removeElement) {
+    ops.removeElement.call(node as Element);
+  }
+}
+
+function isFormElement(node: Element, ops: PreviewDomOps): boolean {
+  if (ops.FormCtor && node instanceof ops.FormCtor) {
+    return true;
+  }
+  return String(ops.getTagName.call(node) || '').toLowerCase() === 'form';
+}
 
 export interface EmailPreviewOptions {
   emptyText?: string;
@@ -176,84 +280,90 @@ function sanitizeInlineStyleValue(rawStyle: string): string {
   return sanitized.trim();
 }
 
-function cleanElementAttributes(element: Element, allowRemoteImages: boolean): void {
-  const tagName = element.tagName.toLowerCase();
+function cleanElementAttributes(element: Element, allowRemoteImages: boolean, ops: PreviewDomOps): void {
+  const tagName = String(ops.getTagName.call(element) || '').toLowerCase();
 
-  for (const attr of Array.from(element.attributes)) {
-    const attrName = attr.name.toLowerCase();
+  for (const attr of Array.from(ops.getAttributes.call(element))) {
+    const attrName = String(attr.name || '').toLowerCase();
 
     if (attrName.startsWith('on') || DROP_ATTRS.has(attrName)) {
-      element.removeAttribute(attr.name);
+      ops.removeAttribute.call(element, attr.name);
       continue;
     }
 
     if (attrName === 'style') {
       const safeStyle = sanitizeInlineStyleValue(attr.value);
       if (safeStyle) {
-        element.setAttribute(attr.name, safeStyle);
+        ops.setAttribute.call(element, attr.name, safeStyle);
       } else {
-        element.removeAttribute(attr.name);
+        ops.removeAttribute.call(element, attr.name);
       }
       continue;
     }
 
     if (LINK_URI_ATTRS.has(attrName)) {
       if (!isSafeLinkUrl(attr.value)) {
-        element.removeAttribute(attr.name);
+        ops.removeAttribute.call(element, attr.name);
       }
       continue;
     }
 
     if (IMAGE_URI_ATTRS.has(attrName)) {
       if (!isSafeImageUrl(attr.value, allowRemoteImages)) {
-        element.removeAttribute(attr.name);
+        ops.removeAttribute.call(element, attr.name);
       }
       continue;
     }
 
     if (attrName === 'target') {
       if (tagName === 'a') {
-        element.setAttribute('target', '_blank');
+        ops.setAttribute.call(element, 'target', '_blank');
       } else {
-        element.removeAttribute(attr.name);
+        ops.removeAttribute.call(element, attr.name);
       }
     }
   }
 
   if (tagName === 'a') {
-    element.setAttribute('rel', 'noopener noreferrer nofollow');
+    ops.setAttribute.call(element, 'rel', 'noopener noreferrer nofollow');
   }
 }
 
-function walkAndSanitize(node: Node, allowRemoteImages: boolean): void {
-  for (const child of Array.from(node.childNodes)) {
-    if (child.nodeType === Node.ELEMENT_NODE) {
+function walkAndSanitize(node: Node, allowRemoteImages: boolean, ops: PreviewDomOps): void {
+  for (const child of Array.from(ops.getChildNodes.call(node))) {
+    const nodeType = ops.getNodeType.call(child);
+    if (nodeType === ELEMENT_NODE) {
       const element = child as Element;
-      const tagName = element.tagName.toLowerCase();
+      if (isFormElement(element, ops)) {
+        removeNodeSafely(element, ops);
+        continue;
+      }
+
+      const tagName = String(ops.getTagName.call(element) || '').toLowerCase();
 
       if (DROP_TAGS.has(tagName)) {
-        element.remove();
+        removeNodeSafely(element, ops);
         continue;
       }
 
       if (tagName === 'style') {
-        const safeCss = sanitizeStyleText(element.textContent || '');
+        const safeCss = sanitizeStyleText(ops.getTextContent.call(element) || '');
         if (!safeCss) {
-          element.remove();
+          removeNodeSafely(element, ops);
         } else {
-          element.textContent = safeCss;
-          for (const attr of Array.from(element.attributes)) {
-            element.removeAttribute(attr.name);
+          ops.setTextContent.call(element, safeCss);
+          for (const attr of Array.from(ops.getAttributes.call(element))) {
+            ops.removeAttribute.call(element, attr.name);
           }
         }
         continue;
       }
 
-      cleanElementAttributes(element, allowRemoteImages);
-      walkAndSanitize(element, allowRemoteImages);
-    } else if (child.nodeType !== Node.TEXT_NODE) {
+      cleanElementAttributes(element, allowRemoteImages, ops);
+      walkAndSanitize(element, allowRemoteImages, ops);
+    } else if (nodeType !== TEXT_NODE) {
       // 删除注释、处理指令等非元素/文本节点，彻底消除 `<!-- <head> -->` 类解析差异绕过
-      child.remove();
+      removeNodeSafely(child, ops);
     }
   }
 }
@@ -271,6 +381,10 @@ function looksLikeFullHtmlDocument(value: string): boolean {
   return /<!doctype\s+html|<html\b|<body\b/i.test(value);
 }
 
+function buildPlainTextPreviewDoc(normalized: string, cspMeta: string, titleTag: string): string {
+  return `<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8">${cspMeta}${titleTag}</head><body style="margin:0;padding:24px;font-family:Arial,sans-serif;background:#f8fafc;color:#1f2329;"><pre style="margin:0;white-space:pre-wrap;line-height:1.75;">${escapePreviewHtml(normalized)}</pre></body></html>`;
+}
+
 export function buildEmailPreviewDoc(value: unknown, options: EmailPreviewOptions = {}): string {
   const normalized = String(value ?? '').trim();
   const allowRemoteImages = Boolean(options.allowRemoteImages);
@@ -283,32 +397,37 @@ export function buildEmailPreviewDoc(value: unknown, options: EmailPreviewOption
   }
 
   if (!looksLikeHtmlContent(normalized) || typeof DOMParser === 'undefined' || typeof Node === 'undefined') {
-    return `<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8">${cspMeta}${titleTag}</head><body style="margin:0;padding:24px;font-family:Arial,sans-serif;background:#f8fafc;color:#1f2329;"><pre style="margin:0;white-space:pre-wrap;line-height:1.75;">${escapePreviewHtml(normalized)}</pre></body></html>`;
+    return buildPlainTextPreviewDoc(normalized, cspMeta, titleTag);
   }
 
-  const parsed = new DOMParser().parseFromString(normalized, 'text/html');
-  const headStyles: string[] = [];
+  try {
+    const parsed = new DOMParser().parseFromString(normalized, 'text/html');
+    const ops = resolvePreviewDomOps(parsed);
+    const headStyles: string[] = [];
 
-  if (parsed.head) {
-    walkAndSanitize(parsed.head, allowRemoteImages);
-    for (const styleEl of Array.from(parsed.head.querySelectorAll('style'))) {
-      const safeCss = styleEl.textContent || '';
-      if (safeCss.trim()) {
-        headStyles.push(`<style>${safeCss}</style>`);
+    if (parsed.head) {
+      walkAndSanitize(parsed.head, allowRemoteImages, ops);
+      for (const styleEl of Array.from(ops.querySelectorAll.call(parsed.head, 'style'))) {
+        const safeCss = ops.getTextContent.call(styleEl) || '';
+        if (safeCss.trim()) {
+          headStyles.push(`<style>${safeCss}</style>`);
+        }
       }
     }
+
+    if (parsed.body) {
+      walkAndSanitize(parsed.body, allowRemoteImages, ops);
+    }
+
+    const sanitizedBody = parsed.body ? String(ops.getInnerHTML.call(parsed.body) ?? '') : '';
+    const shouldWrapFragment = Boolean(options.wrapFragment) && !looksLikeFullHtmlDocument(normalized);
+
+    if (shouldWrapFragment) {
+      return `<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8">${cspMeta}<meta name="viewport" content="width=device-width, initial-scale=1.0">${titleTag}<style>body{margin:0;padding:24px;background:#f5f7fa;font-family:Arial,sans-serif;color:#1f2329}.mail-preview{max-width:680px;margin:0 auto;padding:24px;border:1px solid #dce7ff;border-radius:12px;background:#fff}</style>${headStyles.join('')}</head><body><div class="mail-preview">${sanitizedBody}</div></body></html>`;
+    }
+
+    return `<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8">${cspMeta}<meta name="viewport" content="width=device-width, initial-scale=1.0">${titleTag}${headStyles.join('')}</head><body>${sanitizedBody}</body></html>`;
+  } catch {
+    return buildPlainTextPreviewDoc(normalized, cspMeta, titleTag);
   }
-
-  if (parsed.body) {
-    walkAndSanitize(parsed.body, allowRemoteImages);
-  }
-
-  const sanitizedBody = parsed.body?.innerHTML ?? '';
-  const shouldWrapFragment = Boolean(options.wrapFragment) && !looksLikeFullHtmlDocument(normalized);
-
-  if (shouldWrapFragment) {
-    return `<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8">${cspMeta}<meta name="viewport" content="width=device-width, initial-scale=1.0">${titleTag}<style>body{margin:0;padding:24px;background:#f5f7fa;font-family:Arial,sans-serif;color:#1f2329}.mail-preview{max-width:680px;margin:0 auto;padding:24px;border:1px solid #dce7ff;border-radius:12px;background:#fff}</style>${headStyles.join('')}</head><body><div class="mail-preview">${sanitizedBody}</div></body></html>`;
-  }
-
-  return `<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8">${cspMeta}<meta name="viewport" content="width=device-width, initial-scale=1.0">${titleTag}${headStyles.join('')}</head><body>${sanitizedBody}</body></html>`;
 }

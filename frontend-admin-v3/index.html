@@ -6,8 +6,7 @@
          meta 方式不支持 frame-ancestors / report-uri / sandbox —— 浏览器会直接忽略并告警，
          点击劫持防护交给 deploy/nginx/frontend-csp.conf 的响应头 CSP 与 X-Frame-Options。
          下列放域名都按本端真实代码取证，收紧前请先确认调用点：
-         · 'unsafe-inline'：本文件末尾的内联 `window.global = window` 引导脚本；静态托管没有
-           nonce，hash 又会随内联内容变动静默失效，故只能放开内联。
+         · script-src 已移除 'unsafe-inline'：原内联 `window.global = window` 引导已迁入 src/main.ts。
          · 'unsafe-eval'：vue-i18n 运行时用 new Function 编译语言包（src/locales/index.ts
            的 createI18n 未接 @intlify/unplugin-vue-i18n 预编译），去掉后整页报 EvalError。
          · 极验六域名：src/hooks/useGeeTestCaptcha.ts:53 默认加载
@@ -24,7 +23,7 @@
            决定，静态 HTML 写不死；connect-src 含 wss: 与 Nginx CSP 对齐；开发态 http 源站由 shared/vite/apiConnectSrcPlugin.mjs 注入。 -->
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://challenges.cloudflare.com https://static.geetest.com https://static.geevisit.com https://gcaptcha4.geetest.com https://gcaptcha4.geevisit.com https://gcaptcha4.gsensebot.com https://monitor.geetest.com; style-src 'self' 'unsafe-inline' https://static.geetest.com https://static.geevisit.com; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' https: wss:; media-src 'self' https: blob:; frame-src 'self' https:; object-src 'none'; base-uri 'self'; form-action 'self'"
+      content="default-src 'self'; script-src 'self' 'unsafe-eval' https://challenges.cloudflare.com https://static.geetest.com https://static.geevisit.com https://gcaptcha4.geetest.com https://gcaptcha4.geevisit.com https://gcaptcha4.gsensebot.com https://monitor.geetest.com; style-src 'self' 'unsafe-inline' https://static.geetest.com https://static.geevisit.com; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' https: wss:; media-src 'self' https: blob:; frame-src 'self' https:; object-src 'none'; base-uri 'self'; form-action 'self'"
     />
     <link rel="icon" type="image/svg+xml" href="/branding/hitmux-logo.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
@@ -35,8 +34,4 @@
     <div id="app"></div>
     <script type="module" src="/src/main.ts"></script>
   </body>
-
-  <script>
-    window.global = window;
-  </script>
 </html>

@@ -1,6 +1,7 @@
 import { i18n, t } from "@/locales";
 import axios, { type InternalAxiosRequestConfig } from "axios";
 import {
+  assertSameApiOrigin,
   attachSafeRequestDedupe,
   buildSafeRequestKey,
   createRequestId,
@@ -114,6 +115,7 @@ if (!apiBaseUrl) {
 
 const request = axios.create({
   baseURL: apiBaseUrl,
+  allowAbsoluteUrls: false,
   timeout: DEFAULT_TIMEOUT,
   withCredentials: true,
   headers: {
@@ -133,6 +135,9 @@ if (import.meta.env.VITE_DEMO_MODE === "true") {
 request.interceptors.request.use(
   async (config) => {
     const runtimeConfig = config as ClientRuntimeRequestConfig;
+    // 在注入任何会话/CSRF 凭据前校验目标地址与 API 基址同源
+    assertSameApiOrigin(runtimeConfig, apiBaseUrl);
+
     const method = String(runtimeConfig.method || "get").toLowerCase();
     const safeRequest = isSafeRequest(method);
     const writeRequest = isWriteRequest(method);

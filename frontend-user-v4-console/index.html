@@ -41,12 +41,28 @@
 
           var siteName = String(config.site_name || '').trim().slice(0, 40)
           var browserTitle = String(config.browser_title || '').trim().slice(0, 40)
-          var favicon = String(config.site_favicon || '').trim()
+          var favicon = String(config.site_favicon || '').replace(/[\u0000-\u001F\u007F]+/g, '').trim()
 
           var baseTitle = browserTitle || siteName
           if (baseTitle) document.title = baseTitle
 
-          if (favicon) {
+          var isSafeFavicon = (function (value) {
+            if (!value || value.length > 2048 || /^[/\\]{2}/.test(value)) return false
+            if (/^data:/i.test(value)) {
+              return /^data:image\/(?:png|jpeg|gif|webp|x-icon);base64,[a-z0-9+/=]+$/i.test(value)
+            }
+            if (/^\/(?![/\\])/.test(value)) {
+              return value.indexOf('\\') === -1
+            }
+            try {
+              var parsed = new URL(value)
+              return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && !parsed.username && !parsed.password
+            } catch (err) {
+              return false
+            }
+          })(favicon)
+
+          if (isSafeFavicon) {
             var icons = document.querySelectorAll('link[rel*="icon"]')
             for (var i = 0; i < icons.length; i++) {
               icons[i].href = favicon

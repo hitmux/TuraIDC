@@ -225,3 +225,25 @@ test('连接建立后上游正常关闭仍显示重新尝试', async ({ page, ba
   await expect(page.locator('#btn_retry')).toBeVisible();
   await expect(page.locator('#btn_disconnect')).toBeDisabled();
 });
+
+test('VNC 页面声明严格 CSP 且拒绝非法站点 favicon', async ({ page, baseURL }) => {
+  await captureUnregisteredRequests(page, new URL(baseURL!).origin);
+  await page.route(`${localApi}/api/v2/site/config`, (route) =>
+    fulfillApi(route, { site_favicon: 'data:image/svg+xml;base64,PHN2Zz4=' }),
+  );
+  await page.route(`${localApi}/api/v2/client/vnc-tokens/${launchToken}`, (route) =>
+    fulfillApi(route, { token: relayToken, relay_path: '/ws/vnc' }),
+  );
+
+  await page.goto(viewerUrl(localApi));
+  await expect(page.locator('#btn_disconnect')).toBeEnabled();
+
+  const csp = (await page.locator('meta[http-equiv="Content-Security-Policy"]').getAttribute('content')) || '';
+  expect(csp).toContain("script-src 'self'");
+  expect(csp).toContain("object-src 'none'");
+  expect(csp).toContain("base-uri 'none'");
+  expect(csp).not.toContain("'unsafe-eval'");
+
+  const iconHref = (await page.locator("link[rel~='icon']").first().getAttribute('href')) || '';
+  expect(iconHref).not.toContain('svg+xml');
+});

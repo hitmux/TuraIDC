@@ -350,7 +350,7 @@
 import './index.less';
 
 import type { RichTextContent } from '@turaidc/shared/content';
-import { resolveRichTextContent } from '@turaidc/shared/content';
+import { resolveTicketContent } from '@turaidc/shared/content';
 import { ChevronLeftIcon, CloseCircleIcon, RefreshIcon, UploadIcon } from 'tdesign-icons-vue-next';
 import { DialogPlugin, MessagePlugin } from 'tdesign-vue-next';
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
@@ -389,7 +389,7 @@ interface UploadFileLike {
 type ConversationMessage = TicketReply & {
   messageKey: string;
   isInitial?: boolean;
-  /** 展示层解析结果：历史数据里被整段 HTML 转义过的正文在这里还原成可读富文本 */
+  /** 展示层解析结果：客户工单默认按纯文本渲染，仅显式标记历史 HTML 迁移的记录走白名单富文本 */
   rich: RichTextContent;
 };
 
@@ -444,14 +444,14 @@ const messages = computed<ConversationMessage[]>(() => {
       attachments: parseAttachments(detail.value),
       created_at: detail.value.created_at,
       isInitial: true,
-      rich: resolveRichTextContent(detail.value.content),
+      rich: resolveTicketContent(detail.value.content, detail.value),
     });
   }
   return list.concat(
     (detail.value.replies || []).map((reply) => ({
       ...reply,
       messageKey: String(reply.id),
-      rich: resolveRichTextContent(reply.content),
+      rich: resolveTicketContent(reply.content, reply),
     })),
   );
 });

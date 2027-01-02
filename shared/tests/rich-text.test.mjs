@@ -10,7 +10,7 @@ const dom = new JSDOM('<!DOCTYPE html>')
 globalThis.DOMParser = dom.window.DOMParser
 globalThis.Node = dom.window.Node
 
-const { resolveRichTextContent } = await import('../content/richText.ts')
+const { resolveRichTextContent, resolveTicketContent } = await import('../content/richText.ts')
 
 // 1. 被转义的完整 HTML 文档：解码后按富文本渲染
 {
@@ -83,6 +83,64 @@ const { resolveRichTextContent } = await import('../content/richText.ts')
   const escapedImg = resolveRichTextContent('&lt;img src="https://example.com/b.png" alt="截图" /&gt;')
   assert.equal(escapedImg.isHtml, true, '转义后的纯图片富文本也应还原为 HTML 渲染')
   assert.equal(escapedImg.html.includes('https://example.com/b.png'), true)
+}
+
+// 10. SEC-016: resolveTicketContent 默认按纯文本展示，不隐式解码多层或无分号实体，也不升级为 v-html
+{
+  const payloads = [
+    '<ul><li>普通客户工单 HTML</li></ul><img src=x onerror=alert(1)>',
+    '&amp;amp;amp;lt;img src=x onerror=alert(1)&amp;amp;amp;gt;',
+    '&#60img src=x onerror=alert(1)&#62',
+    '&lt;p&gt;未标记迁移的历史文本&lt;/p&gt;',
+  ]
+  for (const payload of payloads) {
+    const plain = resolveTicketContent(payload)
+    assert.equal(plain.isHtml, false, '未带显式迁移标记时不得升级为 HTML')
+    assert.equal(plain.html, '', '纯文本模式 html 必须为空')
+    assert.equal(plain.text, payload, '纯文本内容应原样保留供 {{ }} 转义渲染')
+
+    // 伪造非布尔或非法 content_format 同样不得升级为 HTML
+    assert.equal(resolveTicketContent(payload, { is_legacy_html: 1 }).isHtml, false)
+    assert.equal(resolveTicketContent(payload, { is_legacy_html: 'true' }).isHtml, false)
+    assert.equal(resolveTicketContent(payload, { content_format: 'html' }).isHtml, false)
+  }
+
+  // 显式只读历史迁移标记（is_legacy_html === true 或 content_format === 'legacy_html'）仍允许走净化富文本
+  const legacyByFlag = resolveTicketContent('<ul><li>历史记录</li></ul><script>alert(1)</script>', {
+    is_legacy_html: true,
+  })
+  assert.equal(legacyByFlag.isHtml, true)
+  assert.equal(legacyByFlag.html.includes('<ul><li>历史记录</li></ul>'), true)
+  assert.equal(legacyByFlag.html.includes('<script'), false)
+
+  const legacyByFormat = resolveTicketContent('&lt;p&gt;老站迁移正文&lt;/p&gt;', {
+    content_format: 'legacy_html',
+  })
+  assert.equal(legacyByFormat.isHtml, true)
+  assert.equal(legacyByFormat.html, '<p>老站迁移正文</p>')
+}
+
+// 11. SEC-017: <form> DOM Clobbering 与 DOMParser 异常时均不崩溃并安全回退
+{
+  const clobberResult = resolveRichTextContent(
+    '<form><input name="nodeType"><input name="remove"><input name="tagName"></form><p>安全段落</p>',
+  )
+  assert.equal(clobberResult.isHtml, true)
+  assert.equal(clobberResult.html.includes('<form'), false)
+  assert.equal(clobberResult.html.includes('安全段落'), true)
+
+  const OriginalDOMParser = globalThis.DOMParser
+  globalThis.DOMParser = class BrokenDOMParser {
+    parseFromString() {
+      throw new Error('simulated failure')
+    }
+  }
+  try {
+    const fallback = resolveRichTextContent('<p>fallback text</p>')
+    assert.deepEqual(fallback, { isHtml: false, html: '', text: '<p>fallback text</p>' })
+  } finally {
+    globalThis.DOMParser = OriginalDOMParser
+  }
 }
 
 console.log('rich-text 测试全部通过')

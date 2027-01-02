@@ -21,6 +21,7 @@ const MALICIOUS_EMAIL_HTML = [
   '<iframe src="https://evil.example/frame"></iframe>',
   '<a href="javascript:alert(1)" ping="https://evil.example/ping">危险链接</a>',
   '<a href="\\/evil.example/redirect">反斜杠外链</a>',
+  '<form id="clobber"><input name="nodeType"><input name="tagName"><input name="attributes"><input name="remove"><input name="parentNode"><input name="childNodes"></form>',
   '</body>',
   '</html>',
 ].join('');
@@ -140,6 +141,7 @@ test.describe('管理端邮件预览沙箱与 DOM 净化', () => {
     expect(srcdoc.toLowerCase()).not.toContain('@import');
     expect(srcdoc.toLowerCase()).not.toContain('image-set');
     expect(srcdoc.toLowerCase()).not.toContain('evil.example');
+    expect(srcdoc.toLowerCase()).not.toContain('<form');
     expect(srcdoc).not.toContain('<!-- <head> -->');
 
     const xssTriggered = await page.evaluate(() =>

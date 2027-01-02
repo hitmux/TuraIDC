@@ -1,14 +1,16 @@
-import MarkdownIt from 'markdown-it'
-import type { RendererRule, StateCore } from 'markdown-it'
-import { sanitizeRenderedHtml } from './htmlSanitizer'
+import MarkdownIt from "markdown-it";
+import type { RendererRule, StateCore } from "markdown-it";
+import { sanitizeRenderedHtml } from "./htmlSanitizer";
 
 export interface MarkdownRendererOptions {
-  demoteHeadings?: boolean
-  imageAltFallback?: string
+  demoteHeadings?: boolean;
+  imageAltFallback?: string;
+  allowCodeClasses?: boolean;
 }
 
 export interface RenderMarkdownOptions {
-  imageAltFallback?: string
+  imageAltFallback?: string;
+  allowCodeClasses?: boolean;
 }
 
 export function createMarkdownRenderer(options: MarkdownRendererOptions = {}) {
@@ -16,97 +18,129 @@ export function createMarkdownRenderer(options: MarkdownRendererOptions = {}) {
     html: true,
     linkify: true,
     breaks: true,
-  })
+  });
 
-  const defaultValidateLink = markdown.validateLink
+  const defaultValidateLink = markdown.validateLink;
 
   markdown.validateLink = (url: string) => {
-    const value = String(url || '').trim()
-    const normalized = value.replace(/[\u0000-\u001F\u007F\s]+/g, '')
+    const value = String(url || "").trim();
+    const normalized = value.replace(/[\u0000-\u001F\u007F\s]+/g, "");
 
     if (/^(javascript|vbscript|file|data):/i.test(normalized)) {
-      return false
+      return false;
     }
 
-    return defaultValidateLink(value)
-  }
+    return defaultValidateLink(value);
+  };
 
   if (options.demoteHeadings) {
-    markdown.core.ruler.after('block', 'demote_headings', (state: StateCore) => {
-      for (const token of state.tokens) {
-        if (token.type !== 'heading_open' && token.type !== 'heading_close') {
-          continue
-        }
+    markdown.core.ruler.after(
+      "block",
+      "demote_headings",
+      (state: StateCore) => {
+        for (const token of state.tokens) {
+          if (token.type !== "heading_open" && token.type !== "heading_close") {
+            continue;
+          }
 
-        const currentLevel = Number.parseInt(String(token.tag || 'h2').replace(/\D/g, ''), 10) || 2
-        const shifted = Math.min(6, Math.max(2, currentLevel + 1))
-        token.tag = `h${shifted}`
-      }
-    })
+          const currentLevel =
+            Number.parseInt(String(token.tag || "h2").replace(/\D/g, ""), 10) ||
+            2;
+          const shifted = Math.min(6, Math.max(2, currentLevel + 1));
+          token.tag = `h${shifted}`;
+        }
+      },
+    );
   }
 
-  const defaultImageRule = markdown.renderer.rules.image
+  const defaultImageRule = markdown.renderer.rules.image;
   const imageRule: RendererRule = (tokens, idx, renderOptions, env, self) => {
-    const token = tokens[idx]
-    const altIndex = token.attrIndex('alt')
-    const altFromAttr = altIndex >= 0 ? String(token.attrs?.[altIndex]?.[1] || '') : ''
-    const altFromChildren = token.children && token.children.length
-      ? token.children.map((child) => child.content || '').join('').trim()
-      : ''
-    const fallback = String((env as RenderMarkdownOptions | undefined)?.imageAltFallback || options.imageAltFallback || 'image').trim() || 'image'
-    const resolvedAlt = (altFromAttr || altFromChildren || fallback).trim() || 'image'
+    const token = tokens[idx];
+    const altIndex = token.attrIndex("alt");
+    const altFromAttr =
+      altIndex >= 0 ? String(token.attrs?.[altIndex]?.[1] || "") : "";
+    const altFromChildren =
+      token.children && token.children.length
+        ? token.children
+            .map((child) => child.content || "")
+            .join("")
+            .trim()
+        : "";
+    const fallback =
+      String(
+        (env as RenderMarkdownOptions | undefined)?.imageAltFallback ||
+          options.imageAltFallback ||
+          "image",
+      ).trim() || "image";
+    const resolvedAlt =
+      (altFromAttr || altFromChildren || fallback).trim() || "image";
 
     if (altIndex < 0) {
-      token.attrPush(['alt', resolvedAlt])
+      token.attrPush(["alt", resolvedAlt]);
     } else if (token.attrs) {
-      token.attrs[altIndex][1] = resolvedAlt
+      token.attrs[altIndex][1] = resolvedAlt;
     }
 
     if (defaultImageRule) {
-      return defaultImageRule(tokens, idx, renderOptions, env, self)
+      return defaultImageRule(tokens, idx, renderOptions, env, self);
     }
 
-    return self.renderToken(tokens, idx, renderOptions)
-  }
-  markdown.renderer.rules.image = imageRule
+    return self.renderToken(tokens, idx, renderOptions);
+  };
+  markdown.renderer.rules.image = imageRule;
 
-  const defaultLinkOpenRule = markdown.renderer.rules.link_open
-  const linkOpenRule: RendererRule = (tokens, idx, renderOptions, env, self) => {
-    const token = tokens[idx]
-    const targetIndex = token.attrIndex('target')
+  const defaultLinkOpenRule = markdown.renderer.rules.link_open;
+  const linkOpenRule: RendererRule = (
+    tokens,
+    idx,
+    renderOptions,
+    env,
+    self,
+  ) => {
+    const token = tokens[idx];
+    const targetIndex = token.attrIndex("target");
 
     if (targetIndex < 0) {
-      token.attrPush(['target', '_blank'])
+      token.attrPush(["target", "_blank"]);
     } else if (token.attrs) {
-      token.attrs[targetIndex][1] = '_blank'
+      token.attrs[targetIndex][1] = "_blank";
     }
 
-    const relIndex = token.attrIndex('rel')
+    const relIndex = token.attrIndex("rel");
     if (relIndex < 0) {
-      token.attrPush(['rel', 'noopener noreferrer nofollow'])
+      token.attrPush(["rel", "noopener noreferrer nofollow"]);
     } else if (token.attrs) {
-      token.attrs[relIndex][1] = 'noopener noreferrer nofollow'
+      token.attrs[relIndex][1] = "noopener noreferrer nofollow";
     }
 
     if (defaultLinkOpenRule) {
-      return defaultLinkOpenRule(tokens, idx, renderOptions, env, self)
+      return defaultLinkOpenRule(tokens, idx, renderOptions, env, self);
     }
 
-    return self.renderToken(tokens, idx, renderOptions)
-  }
-  markdown.renderer.rules.link_open = linkOpenRule
+    return self.renderToken(tokens, idx, renderOptions);
+  };
+  markdown.renderer.rules.link_open = linkOpenRule;
 
-  return function renderMarkdown(content = '', renderOptions: RenderMarkdownOptions = {}) {
-    const source = String(content || '').trim()
+  return function renderMarkdown(
+    content = "",
+    renderOptions: RenderMarkdownOptions = {},
+  ) {
+    const source = String(content || "").trim();
 
     if (!source) {
-      return ''
+      return "";
     }
 
     const env = {
-      imageAltFallback: String(renderOptions.imageAltFallback || options.imageAltFallback || 'image').trim() || 'image',
-    }
+      imageAltFallback:
+        String(
+          renderOptions.imageAltFallback || options.imageAltFallback || "image",
+        ).trim() || "image",
+      allowCodeClasses: Boolean(
+        renderOptions.allowCodeClasses ?? options.allowCodeClasses,
+      ),
+    };
 
-    return sanitizeRenderedHtml(markdown.render(source, env), env)
-  }
+    return sanitizeRenderedHtml(markdown.render(source, env), env);
+  };
 }

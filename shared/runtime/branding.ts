@@ -1,3 +1,5 @@
+import { sanitizeHttpUrl } from "./url.ts";
+
 export function deriveInitials(name = "") {
   const trimmed = String(name || "").trim();
 
@@ -49,7 +51,10 @@ export const SPLASH_BRANDING_FIELDS = [
 ] as const;
 
 /** 资源地址字段：按 URL 上限截断，套用站点名的短上限会把链接截坏。 */
-const SPLASH_BRANDING_URL_FIELDS = new Set<string>(["site_logo", "site_favicon"]);
+const SPLASH_BRANDING_URL_FIELDS = new Set<string>([
+  "site_logo",
+  "site_favicon",
+]);
 
 export type SplashBrandingField = (typeof SPLASH_BRANDING_FIELDS)[number];
 
@@ -73,6 +78,50 @@ function resolveStorage(storage?: Storage | null): Storage | null {
   }
 }
 
+/** 允许缓存的品牌图标/Logo 的安全光栅位图 data URI 白名单（禁止 SVG/HTML 等可执行载体） */
+export const SAFE_BRAND_DATA_IMAGE_PATTERN =
+  /^data:image\/(?:png|jpeg|gif|webp|x-icon);base64,[a-z0-9+/=]+$/i;
+
+function stripControlChars(value: string): string {
+  let result = "";
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code > 0x1f && code !== 0x7f) {
+      result += value[index];
+    }
+  }
+  return result;
+}
+
+/**
+ * 校验并消毒站点品牌资源地址（Logo / Favicon）。
+ * 仅放行：
+ *   1. 安全光栅位图 data URI（png / jpeg / gif / webp / x-icon，必须 base64）；
+ *   2. 无反斜杠的单斜杠站内相对路径；
+ *   3. 无内嵌凭据（user@host）的 http(s) 地址。
+ * 拒绝协议相对 `//`、反斜杠变体、`data:image/svg+xml` 与其他危险协议。
+ */
+export function sanitizeBrandAssetUrl(raw: unknown): string {
+  const compact = stripControlChars(String(raw ?? "")).trim();
+  if (!compact || compact.length > SPLASH_BRANDING_URL_MAX_LENGTH) {
+    return "";
+  }
+
+  if (/^[/\\]{2}/.test(compact)) {
+    return "";
+  }
+
+  if (/^data:/i.test(compact)) {
+    return SAFE_BRAND_DATA_IMAGE_PATTERN.test(compact) ? compact : "";
+  }
+
+  if (/^\/(?![/\\])/.test(compact)) {
+    return compact.includes("\\") ? "" : compact;
+  }
+
+  return sanitizeHttpUrl(compact);
+}
+
 function normalizeSplashBrandingConfig(
   config: SplashBrandingConfig | null | undefined,
 ): SplashBrandingConfig {
@@ -84,10 +133,15 @@ function normalizeSplashBrandingConfig(
       continue;
     }
 
-    const maxLength = SPLASH_BRANDING_URL_FIELDS.has(field)
-      ? SPLASH_BRANDING_URL_MAX_LENGTH
-      : SPLASH_BRANDING_MAX_LENGTH;
-    const value = String(raw).trim().slice(0, maxLength);
+    if (SPLASH_BRANDING_URL_FIELDS.has(field)) {
+      const safeUrl = sanitizeBrandAssetUrl(raw);
+      if (safeUrl !== "") {
+        normalized[field] = safeUrl;
+      }
+      continue;
+    }
+
+    const value = String(raw).trim().slice(0, SPLASH_BRANDING_MAX_LENGTH);
     if (value !== "") {
       normalized[field] = value;
     }
@@ -120,7 +174,9 @@ export function persistSplashBranding(
   }
 }
 
-export function readSplashBranding(storage?: Storage | null): SplashBrandingConfig {
+export function readSplashBranding(
+  storage?: Storage | null,
+): SplashBrandingConfig {
   const target = resolveStorage(storage);
   if (!target) {
     return {};
@@ -148,10 +204,16 @@ export function updateFavicon(href: string, fallbackHref: string) {
     return;
   }
 
-  const resolvedHref = href || fallbackHref;
-  const resolvedType = resolvedHref.endsWith(".svg")
-    ? "image/svg+xml"
-    : "image/png";
+  const resolvedHref =
+    sanitizeBrandAssetUrl(href) || sanitizeBrandAssetUrl(fallbackHref);
+  if (!resolvedHref) {
+    return;
+  }
+  const resolvedType = /^data:image\/([^;]+);/i.exec(resolvedHref)?.[1]
+    ? `image/${/^data:image\/([^;]+);/i.exec(resolvedHref)?.[1]?.toLowerCase()}`
+    : resolvedHref.endsWith(".svg")
+      ? "image/svg+xml"
+      : "image/png";
   const icons = document.querySelectorAll("link[rel*='icon']");
 
   if (icons.length === 0) {

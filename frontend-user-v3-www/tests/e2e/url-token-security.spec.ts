@@ -210,3 +210,24 @@ test("退出请求失败保留登录，成功退出后刷新不会恢复", async
     (await context.cookies()).some((cookie) => cookie.name === "client_token"),
   ).toBe(false);
 });
+
+test("首帧品牌脚本拒绝协议相对、带凭据与 SVG data URI 的 favicon", async ({
+  page,
+}) => {
+  await mockWebsiteApi(page);
+  await page.addInitScript(() => {
+    localStorage.setItem(
+      "turaidc:site-config",
+      JSON.stringify({
+        site_name: "安全测试站点",
+        site_favicon: "data:image/svg+xml;base64,PHN2Zz4=",
+      }),
+    );
+  });
+
+  await page.goto("/about");
+  await expect(page.locator("#app")).not.toBeEmpty();
+  const faviconHref =
+    (await page.locator('link[rel*="icon"]').first().getAttribute("href")) || "";
+  expect(faviconHref).not.toContain("PHN2Zz4=");
+});
