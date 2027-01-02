@@ -13,8 +13,10 @@ use App\Constants\PaymentStatus;
 use App\Constants\ServiceStatus;
 use App\Exceptions\BusinessException;
 use App\Http\Resources\Finance\FinanceLedgerResource;
+use App\Jobs\PushServiceToZjmfDownstreamJob;
 use App\Models\AccountTransaction;
 use App\Models\AgentGroup;
+use App\Models\ApiKey;
 use App\Models\CustomerGroup;
 use App\Models\Invoice;
 use App\Models\MemberLevel;
@@ -27,9 +29,13 @@ use App\Models\ReferralWithdrawal;
 use App\Models\Service;
 use App\Models\Ticket;
 use App\Models\User;
+use App\Models\UserTwoFactor;
+use App\Models\UserTwoFactorRecoveryCode;
+use App\Models\WebAuthnCredential;
 use App\Services\Automation\ServiceStatusSyncService;
 use App\Services\ClientServiceConsole\ClientServiceConsoleService;
 use App\Services\ClientServiceConsole\ServiceChangeRecovery;
+use App\Services\ClientServiceConsole\ServiceSuspensionService;
 use App\Services\Finance\FinanceLedgerQueryService;
 use App\Services\Finance\InvoiceRefundResourceGuard;
 use App\Services\Finance\InvoiceService;
@@ -41,12 +47,14 @@ use App\Services\System\NotificationService;
 use App\Services\System\OperationLogService;
 use App\Services\System\SettingService;
 use App\Services\User\Concerns\HandlesAdminUserServices;
+use App\Services\ZjmfUpstream\ZjmfDownstreamPushService;
 use App\Support\AccountIdentifier;
 use App\Support\DatabaseSchema;
 use App\Support\SqlLike;
 use App\Support\TextSanitizer;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Pagination\LengthAwarePaginator;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
@@ -211,13 +219,16 @@ class UserService
         if ($passwordChanged) {
             $baseUpdateData['password'] = $data['password'];
         }
+        // 管理员重置客户密码默认同步吊销 Passkey，仅在显式传入 revoke_passkeys=false 时保留
+        $revokePasskeysOnPasswordChange = ! array_key_exists('revoke_passkeys', $data)
+            || filter_var($data['revoke_passkeys'], FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE) !== false;
 
         $accountUpdateData = [];
         if (array_key_exists('credit_limit', $data)) {
             $accountUpdateData['credit_limit'] = number_format((float) $data['credit_limit'], 2, '.', '');
         }
 
-        DB::transaction(function () use ($user, $baseUpdateData, $accountUpdateData, $passwordChanged) {
+        DB::transaction(function () use ($user, $baseUpdateData, $accountUpdateData, $passwordChanged, $revokePasskeysOnPasswordChange) {
             // 改密时先显式持有 users 行锁，与登录侧 AuthService::clientLogin 的
             // lockForUpdate 配对，把「改密 + 吊销 token」变成不可分割的临界区。
             //
@@ -232,18 +243,15 @@ class UserService
                 $user->update($baseUpdateData);
             }
 
-            // 管理员改密后必须吊销该用户已签发的全部 token。
-            //
-            // 这条通道正是「处置盗号」的主入口：管理员改掉密码，管理员与用户都会认为
-            // 访问已被切断，但旧 token 不受密码变更影响，仍可用到闲置 3 小时
-            // （sanctum.idle_timeout）或签发满 24 小时（sanctum.expiration）为止，
-            // 这段窗口内攻击者照样能下单、改绑邮箱手机、动用余额。
-            //
-            // 本仓库另外三条改密路径（客户自助 AuthService::updateClientPassword、
-            // 忘记密码 resetClientPassword、超管重置员工密码 AdminStaffService）都已吊销，
-            // 唯独这条漏了——属遗漏而非有意设计，故补齐口径。
+            // 管理员改密后必须吊销该用户已签发的全部 token 与默认撤销全部 Passkey。
             if ($passwordChanged) {
                 $user->tokens()->delete();
+
+                if ($revokePasskeysOnPasswordChange && DatabaseSchema::hasTable('webauthn_credentials')) {
+                    WebAuthnCredential::query()
+                        ->forIdentity(UserTwoFactor::TYPE_CLIENT, (int) $user->id)
+                        ->delete();
+                }
             }
 
             if ($accountUpdateData !== []) {
@@ -263,12 +271,59 @@ class UserService
         $nextStatus = $user->status === 1 ? 0 : 1;
         $user->update(['status' => $nextStatus]);
 
-        // 禁用账号时同步吊销全部已签发会话令牌，防止已登录态继续操作。
+        // 禁用账号时同步吊销全部已签发会话令牌，防止已登录态继续操作；
+        // 刻意不物理删除 WebAuthnCredential：临时风控冻结解冻后硬件密钥应保持可用，
+        // 冻结期间的登录与鉴权拦截已由 WebAuthnService / AuthService / EnsureClientAuthenticated 严格兜底。
         if ($nextStatus === 0) {
             $user->tokens()->delete();
         }
 
         return $this->reloadUserReadRelations($user);
+    }
+
+    /**
+     * 管理员撤销指定客户的全部 Passkey 并吊销其全部会话令牌。
+     */
+    public function revokeUserPasskeys(User $user, array $context = []): int
+    {
+        $userId = (int) $user->id;
+
+        $revokedCount = DB::transaction(function () use ($userId): int {
+            $lockedUser = User::query()->lockForUpdate()->find($userId);
+
+            if (! $lockedUser instanceof User) {
+                throw new BusinessException('目标客户不存在', 40400, 404);
+            }
+
+            $count = 0;
+            if (DatabaseSchema::hasTable('webauthn_credentials')) {
+                $count = (int) WebAuthnCredential::query()
+                    ->forIdentity(UserTwoFactor::TYPE_CLIENT, $userId)
+                    ->delete();
+            }
+
+            $lockedUser->tokens()->delete();
+
+            return $count;
+        });
+
+        $this->operationLogService->write(
+            userId: ((int) ($context['operator_id'] ?? 0)) ?: null,
+            userType: 'admin',
+            action: 'admin.user.passkeys_revoked',
+            module: 'auth',
+            targetId: $userId,
+            detail: [
+                'client_user_id' => $userId,
+                'passkeys_revoked' => $revokedCount,
+                'tokens_revoked' => true,
+                'operator_name' => (string) ($context['operator_name'] ?? ''),
+                'trace_id' => (string) ($context['trace_id'] ?? ''),
+            ],
+            ipAddress: (string) ($context['ip_address'] ?? ''),
+        );
+
+        return $revokedCount;
     }
 
     /**
@@ -292,9 +347,46 @@ class UserService
         $balance = (float) $user->balance;
         throw_if($balance != 0, new BusinessException('该用户账户仍有余额，请先清零后再删除'));
 
-        // 事务内软删：唯一键释放（ReleasesUniqueKeysOnDelete）与 deleted_at 写入原子
+        // 事务内完整吊销凭据并软删：Sanctum 令牌、API Key、api_access_version、Passkey、2FA 绑定/挑战与软删保持原子一致
         DB::transaction(function () use ($user): void {
-            $user->delete();
+            $lockedUser = User::query()->lockForUpdate()->findOrFail((int) $user->id);
+            $userId = (int) $lockedUser->id;
+
+            $lockedUser->tokens()->delete();
+
+            if (DatabaseSchema::hasTable('api_keys')) {
+                ApiKey::query()
+                    ->where('user_id', $userId)
+                    ->update(['status' => ApiKey::STATUS_DISABLED]);
+            }
+
+            if (DatabaseSchema::hasColumn('users', 'api_access_version')) {
+                $lockedUser->forceFill([
+                    'api_access_version' => (int) ($lockedUser->api_access_version ?? 0) + 1,
+                ])->save();
+            }
+
+            if (DatabaseSchema::hasTable('webauthn_credentials')) {
+                WebAuthnCredential::query()
+                    ->forIdentity(UserTwoFactor::TYPE_CLIENT, $userId)
+                    ->delete();
+            }
+
+            if (DatabaseSchema::hasTable('user_two_factor_recovery_codes')) {
+                UserTwoFactorRecoveryCode::query()
+                    ->forIdentity(UserTwoFactor::TYPE_CLIENT, $userId)
+                    ->delete();
+            }
+
+            if (DatabaseSchema::hasTable('user_two_factors')) {
+                UserTwoFactor::query()
+                    ->forIdentity(UserTwoFactor::TYPE_CLIENT, $userId)
+                    ->delete();
+            }
+
+            $this->purgeClientTwoFactorChallenges($userId);
+
+            $lockedUser->delete();
         });
 
         $this->operationLogService->write(
@@ -661,6 +753,68 @@ class UserService
             'remark' => $data['remark'] ?? '',
         ], $context, $targetInvoice instanceof Invoice ? (int) $targetInvoice->id : null, $enforceResourceGuard);
 
+        $freshOrder = $order->fresh();
+        $freshInvoice = $targetInvoice instanceof Invoice ? $targetInvoice->fresh() : null;
+        $freshOrderStatus = $freshOrder instanceof Order ? (int) $freshOrder->status : (int) $order->status;
+        $isFullRefund = ($freshOrderStatus === OrderStatus::REFUNDED)
+            || ($freshInvoice instanceof Invoice && (int) $freshInvoice->status === InvoiceStatus::REFUNDED);
+        $shouldCancelService = $isFullRefund || ! empty($data['terminate_service']);
+
+        // 全额退款（或显式要求终止服务）完成后，持行锁将服务置为 CANCELLED，防止「已退款但服务仍继续运行」
+        $serviceCancelled = false;
+        if ($shouldCancelService) {
+            $serviceCancelled = DB::transaction(function () use ($service, $user): bool {
+                $lockedService = Service::query()
+                    ->where('id', (int) $service->id)
+                    ->where('user_id', (int) $user->id)
+                    ->lockForUpdate()
+                    ->first();
+
+                if ($lockedService instanceof Service && (int) $lockedService->status !== ServiceStatus::CANCELLED) {
+                    $lockedService->forceFill([
+                        'status' => ServiceStatus::CANCELLED,
+                        'suspended_reason' => '服务已退款取消',
+                    ])->save();
+
+                    return true;
+                }
+
+                return false;
+            });
+        }
+
+        // 事务提交后同步通知 ZJMF 下游并尽力销毁上游宿主机（失败仅落盘待补做标记，不回滚已完成退款）；
+        // 内部编排方（如 AutoRefundService）已自行依据站点策略控制下游推送与上游退订时，可通过内部上下文标记避免重复执行或绕过策略开关。
+        $skipDownstreamPush = (bool) ($context['skip_downstream_push'] ?? false);
+        $skipUpstreamTermination = (bool) ($context['skip_upstream_termination'] ?? false);
+        if ($serviceCancelled) {
+            if (! $skipDownstreamPush) {
+                PushServiceToZjmfDownstreamJob::dispatch(
+                    (int) $service->id,
+                    ZjmfDownstreamPushService::TYPE_TERMINATE
+                );
+            }
+
+            if (! $skipUpstreamTermination) {
+                $freshService = $service->fresh() ?? $service;
+                $upstreamTerminated = app(ServiceSuspensionService::class)
+                    ->tryTerminateUpstream($freshService, '管理员退款终止');
+
+                if (! $upstreamTerminated) {
+                    DB::transaction(function () use ($service): void {
+                        $locked = Service::query()->lockForUpdate()->find((int) $service->id);
+                        if (! $locked instanceof Service) {
+                            return;
+                        }
+                        $provisionData = is_array($locked->provision_data ?? null) ? $locked->provision_data : [];
+                        $provisionData['admin_refund_upstream_terminate_pending'] = true;
+                        $provisionData['admin_refund_upstream_terminate_pending_at'] = now()->toDateTimeString();
+                        $locked->forceFill(['provision_data' => $provisionData])->save();
+                    });
+                }
+            }
+        }
+
         if (($result['already_refunded'] ?? false) !== true) {
             $refund = (array) ($result['refund'] ?? []);
 
@@ -679,6 +833,7 @@ class UserService
                     'refund_amount' => (string) ($refund['refund_amount'] ?? ''),
                     'refund_reason' => (string) ($refund['refund_reason'] ?? ''),
                     'trade_no' => (string) ($refund['trade_no'] ?? ''),
+                    'service_cancelled' => $shouldCancelService,
                     'operator_name' => (string) ($context['operator_name'] ?? ''),
                 ],
                 ipAddress: (string) ($context['ip_address'] ?? ''),
@@ -690,11 +845,34 @@ class UserService
 
         return [
             'service_id' => (int) $service->id,
+            'service_status' => (int) $service->status,
             'order_id' => (int) $order->id,
-            'order_status' => (int) $order->fresh()->status,
+            'order_status' => $freshOrderStatus,
             'refund' => $result['refund'] ?? [],
             'already_refunded' => (bool) ($result['already_refunded'] ?? false),
         ];
+    }
+
+    /**
+     * 清理指定客户名下在途的 2FA 登录挑战缓存，阻断已软删账号继续兑换既有 challenge_token。
+     */
+    private function purgeClientTwoFactorChallenges(int $userId): void
+    {
+        if ($userId <= 0) {
+            return;
+        }
+
+        $cache = Cache::store('redis_volatile');
+        $activeKey = '2fa:active_challenges:'.UserTwoFactor::TYPE_CLIENT.':'.$userId;
+        $active = $cache->get($activeKey, []);
+        if (is_array($active)) {
+            foreach (array_keys($active) as $tokenHash) {
+                if (is_string($tokenHash) && $tokenHash !== '') {
+                    $cache->forget('2fa:challenge:'.$tokenHash);
+                }
+            }
+        }
+        $cache->forget($activeKey);
     }
 
     /**

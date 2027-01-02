@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"strconv"
 	"strings"
 	"time"
@@ -13,21 +14,22 @@ import (
 )
 
 const (
-	DefaultHost           = "127.0.0.1"
-	DefaultPort           = 8110
-	DefaultMetricsAddr    = "127.0.0.1:8111"
-	DefaultMaxConcurrency = 64
-	DefaultMaxBodyBytes   = int64(4194304) // 4 MiB
-	DefaultAllowPrivate   = false
-	DefaultAllowHTTP      = false
-	DefaultSSLVerify      = true
-	DefaultTimeout        = 15 * time.Second
-	DefaultMaxTimeout     = 60 * time.Second
-	MinNonceTTL           = 2*internalauth.DefaultMaxSkew + 10*time.Second
-	DefaultNonceTTL       = 3 * time.Minute
-	DefaultShutdownTime   = 10 * time.Second
-	DefaultLogLevel       = "info"
-	MaxBatchSize          = 100
+	DefaultHost             = "127.0.0.1"
+	DefaultPort             = 8110
+	DefaultMetricsAddr      = "127.0.0.1:8111"
+	DefaultMaxConcurrency   = 64
+	DefaultMaxBodyBytes     = int64(4194304) // 4 MiB
+	DefaultAllowPrivate     = false
+	DefaultAllowHTTP        = false
+	DefaultAllowNonLoopback = false
+	DefaultSSLVerify        = true
+	DefaultTimeout          = 15 * time.Second
+	DefaultMaxTimeout       = 60 * time.Second
+	MinNonceTTL             = 2*internalauth.DefaultMaxSkew + 10*time.Second
+	DefaultNonceTTL         = 3 * time.Minute
+	DefaultShutdownTime     = 10 * time.Second
+	DefaultLogLevel         = "info"
+	MaxBatchSize            = 100
 )
 
 var (
@@ -37,39 +39,41 @@ var (
 
 // Config holds runtime settings for the egress-gateway subcommand.
 type Config struct {
-	Host            string
-	Port            int
-	MetricsAddr     string
-	InternalSecret  string
-	MaxConcurrency  int
-	MaxBodyBytes    int64
-	AllowPrivate    bool
-	AllowHTTP       bool
-	SSLVerify       bool
-	CABundle        string
-	DefaultTimeout  time.Duration
-	MaxTimeout      time.Duration
-	NonceTTL        time.Duration
-	ShutdownTimeout time.Duration
-	LogLevel        string
+	Host             string
+	Port             int
+	MetricsAddr      string
+	InternalSecret   string
+	MaxConcurrency   int
+	MaxBodyBytes     int64
+	AllowPrivate     bool
+	AllowHTTP        bool
+	AllowNonLoopback bool
+	SSLVerify        bool
+	CABundle         string
+	DefaultTimeout   time.Duration
+	MaxTimeout       time.Duration
+	NonceTTL         time.Duration
+	ShutdownTimeout  time.Duration
+	LogLevel         string
 }
 
 // DefaultConfig returns a Config populated with strict production defaults.
 func DefaultConfig() Config {
 	return Config{
-		Host:            DefaultHost,
-		Port:            DefaultPort,
-		MetricsAddr:     DefaultMetricsAddr,
-		MaxConcurrency:  DefaultMaxConcurrency,
-		MaxBodyBytes:    DefaultMaxBodyBytes,
-		AllowPrivate:    DefaultAllowPrivate,
-		AllowHTTP:       DefaultAllowHTTP,
-		SSLVerify:       DefaultSSLVerify,
-		DefaultTimeout:  DefaultTimeout,
-		MaxTimeout:      DefaultMaxTimeout,
-		NonceTTL:        DefaultNonceTTL,
-		ShutdownTimeout: DefaultShutdownTime,
-		LogLevel:        DefaultLogLevel,
+		Host:             DefaultHost,
+		Port:             DefaultPort,
+		MetricsAddr:      DefaultMetricsAddr,
+		MaxConcurrency:   DefaultMaxConcurrency,
+		MaxBodyBytes:     DefaultMaxBodyBytes,
+		AllowPrivate:     DefaultAllowPrivate,
+		AllowHTTP:        DefaultAllowHTTP,
+		AllowNonLoopback: DefaultAllowNonLoopback,
+		SSLVerify:        DefaultSSLVerify,
+		DefaultTimeout:   DefaultTimeout,
+		MaxTimeout:       DefaultMaxTimeout,
+		NonceTTL:         DefaultNonceTTL,
+		ShutdownTimeout:  DefaultShutdownTime,
+		LogLevel:         DefaultLogLevel,
 	}
 }
 
@@ -132,6 +136,13 @@ func LoadConfig(args []string, lookupEnv func(string) (string, bool)) (Config, e
 		}
 		cfg.AllowHTTP = b
 	}
+	if v := strings.TrimSpace(getenv("EGRESS_GATEWAY_ALLOW_NON_LOOPBACK")); v != "" {
+		b, err := parseBoolFlex(v)
+		if err != nil {
+			return cfg, fmt.Errorf("%w: EGRESS_GATEWAY_ALLOW_NON_LOOPBACK=%q: %w", ErrInvalidConfig, v, err)
+		}
+		cfg.AllowNonLoopback = b
+	}
 	if v := strings.TrimSpace(getenv("EGRESS_GATEWAY_SSL_VERIFY")); v != "" {
 		b, err := parseBoolFlex(v)
 		if err != nil {
@@ -183,6 +194,7 @@ func LoadConfig(args []string, lookupEnv func(string) (string, bool)) (Config, e
 	fs.Int64Var(&cfg.MaxBodyBytes, "max-body-bytes", cfg.MaxBodyBytes, "Maximum outbound response body bytes (EGRESS_GATEWAY_MAX_BODY_BYTES)")
 	fs.BoolVar(&cfg.AllowPrivate, "allow-private", cfg.AllowPrivate, "Allow dialing private/reserved IPs (dev only) (EGRESS_GATEWAY_ALLOW_PRIVATE)")
 	fs.BoolVar(&cfg.AllowHTTP, "allow-http", cfg.AllowHTTP, "Allow plain http:// targets in addition to https:// (dev only) (EGRESS_GATEWAY_ALLOW_HTTP)")
+	fs.BoolVar(&cfg.AllowNonLoopback, "allow-non-loopback", cfg.AllowNonLoopback, "Allow binding/accepting non-loopback addresses for controlled deployments (EGRESS_GATEWAY_ALLOW_NON_LOOPBACK)")
 	fs.BoolVar(&cfg.SSLVerify, "ssl-verify", cfg.SSLVerify, "Verify outbound TLS certificates (EGRESS_GATEWAY_SSL_VERIFY)")
 	fs.StringVar(&cfg.CABundle, "ca-bundle", cfg.CABundle, "Optional PEM CA bundle path for outbound TLS (EGRESS_GATEWAY_CA_BUNDLE)")
 	fs.DurationVar(&cfg.DefaultTimeout, "default-timeout", cfg.DefaultTimeout, "Default per-request timeout (EGRESS_GATEWAY_DEFAULT_TIMEOUT)")
@@ -213,6 +225,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Host == "" {
 		return fmt.Errorf("%w: host must not be empty", ErrInvalidConfig)
+	}
+	if !c.AllowNonLoopback && !isLoopbackBindHost(c.Host) {
+		return fmt.Errorf("%w: host %q must be a loopback address unless EGRESS_GATEWAY_ALLOW_NON_LOOPBACK is enabled", ErrInvalidConfig, c.Host)
 	}
 	if c.Port <= 0 || c.Port > 65535 {
 		return fmt.Errorf("%w: port %d out of range [1, 65535]", ErrInvalidConfig, c.Port)
@@ -257,4 +272,15 @@ func parseBoolFlex(raw string) (bool, error) {
 	default:
 		return false, fmt.Errorf("invalid boolean value %q", raw)
 	}
+}
+
+func isLoopbackBindHost(host string) bool {
+	trimmed := strings.TrimSpace(host)
+	trimmed = strings.Trim(trimmed, "[]")
+	normalized := strings.ToLower(strings.TrimSuffix(trimmed, "."))
+	if normalized == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(trimmed)
+	return ip != nil && ip.IsLoopback()
 }

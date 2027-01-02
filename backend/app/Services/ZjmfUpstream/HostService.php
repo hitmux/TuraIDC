@@ -23,6 +23,8 @@ use App\Services\Provisioning\ServiceRenewService;
 use App\Support\OutboundEndpointPolicy;
 use App\Support\PublicHttpUrl;
 use App\Support\SecretLogData;
+use Illuminate\Contracts\Cache\LockTimeoutException;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\Log;
 
@@ -179,9 +181,7 @@ class HostService
             return ['status' => 400, 'msg' => '不支持的功能面板'];
         }
 
-        if ($actionEndpoint === '') {
-            $actionEndpoint = $this->defaultActionEndpoint($serviceId);
-        }
+        $actionEndpoint = $this->sanitizeActionEndpoint($actionEndpoint, $serviceId);
 
         $fields = $this->customAreaRows(
             $service,
@@ -196,6 +196,27 @@ class HostService
                 'html' => $this->renderClientAreaHtml($definition['name'], $fields, $actionEndpoint),
             ],
         ];
+    }
+
+    private function sanitizeActionEndpoint(string $actionEndpoint, int $serviceId): string
+    {
+        $actionEndpoint = trim($actionEndpoint);
+        if ($actionEndpoint === '') {
+            return $this->defaultActionEndpoint($serviceId);
+        }
+
+        if (str_starts_with($actionEndpoint, '/') && ! str_starts_with($actionEndpoint, '//') && ! str_starts_with($actionEndpoint, '/\\')) {
+            return $actionEndpoint;
+        }
+
+        $parts = parse_url($actionEndpoint);
+        $scheme = strtolower((string) ($parts['scheme'] ?? ''));
+        $host = trim((string) ($parts['host'] ?? ''));
+        if (in_array($scheme, ['http', 'https'], true) && $host !== '') {
+            return $actionEndpoint;
+        }
+
+        return $this->defaultActionEndpoint($serviceId);
     }
 
     private function defaultActionEndpoint(int $serviceId): string
@@ -478,7 +499,14 @@ class HostService
             return ['status' => 400, 'msg' => '服务不存在'];
         }
 
-        return app(DownstreamLifecycleService::class)->execute($user, (int) $service->id, 'terminate', $data);
+        // 与 ServiceRenewService 共享服务级续费锁，防止取消与续费并发交错破坏状态一致性；
+        // 上游同步与本地状态行锁由 DownstreamLifecycleService 统一执行并 fail-closed。
+        try {
+            return Cache::lock("lock:renew:service:{$service->id}", 180)
+                ->block(5, fn (): array => app(DownstreamLifecycleService::class)->execute($user, (int) $service->id, 'terminate', $data));
+        } catch (LockTimeoutException) {
+            return ['status' => 400, 'msg' => '服务正在续费或执行生命周期操作，请稍后再试'];
+        }
     }
 
     private function findUserService(User $user, int $serviceId): ?Service

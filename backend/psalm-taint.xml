@@ -13,9 +13,18 @@
         <directory name="app/Http/Controllers" />
         <directory name="app/Http/Middleware" />
         <directory name="app/Services/Auth" />
+        <directory name="app/Services/ClientServiceConsole" />
+        <directory name="app/Services/Content" />
         <directory name="app/Services/Finance" />
         <directory name="app/Services/Integrations" />
+        <directory name="app/Services/ProductCatalog" />
+        <directory name="app/Services/Provisioning" />
         <directory name="app/Services/Security" />
+        <directory name="app/Services/Site" />
+        <directory name="app/Services/System" />
+        <directory name="app/Services/Ticket" />
+        <directory name="app/Services/User" />
+        <directory name="app/Services/ZjmfUpstream" />
         <directory name="app/Support" />
         <directory name="plugins" />
         <ignoreFiles>

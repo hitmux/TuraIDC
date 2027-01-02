@@ -708,6 +708,12 @@ class ServiceVncService
             parse_str($queryStr, $queryParams);
         }
 
+        // 仅允许加密的 HTTPS / WSS 入口，拒绝明文 HTTP / WS 及其他非安全协议。
+        $scheme = strtolower(trim((string) ($parsedUrl['scheme'] ?? '')));
+        if (! in_array($scheme, ['https', 'wss'], true)) {
+            return [];
+        }
+
         // 情形一：含 base64 WSS（ZJMF/美得云格式）
         // 上游存在两种写法：base64 原文，以及 base64 之后再 URL 编码一层（%2F、%3D）。
         // parse_str 已经解掉一层编码，并可能把未转义的 + 转成空格（含末尾 +），不能先 trim。
@@ -729,26 +735,22 @@ class ServiceVncService
         }
 
         // 情形二：上游 URL 本身是 WSS
-        $scheme = strtolower(trim((string) ($parsedUrl['scheme'] ?? '')));
         if ($scheme === 'wss') {
             return $this->parseWssUrlToParams($upstreamUrl, $queryParams);
         }
 
-        // Never convert cleartext HTTP/WS URLs into relay parameters.
-        if (in_array($scheme, ['http', 'ws'], true)) {
-            return [];
-        }
-
-        // 情形三：query 直接含 host
+        // 情形三：https:// URL 的 query 直接含 host（强制 encrypt=1，禁止降级明文 ws://）
         if (isset($queryParams['host']) && $queryParams['host'] !== '') {
+            $queryParams['encrypt'] = '1';
+
             return $this->normalizeUpstreamVncParams($queryParams);
         }
 
-        // 情形四：直接 host:port
+        // 情形四：https:// 直接 host:port（强制 encrypt=1，禁止降级明文 ws://）
         $host = trim((string) ($parsedUrl['host'] ?? ''));
         $port = (int) ($parsedUrl['port'] ?? 0);
         if ($host !== '' && $port > 0) {
-            return $this->normalizeUpstreamVncParams(['host' => $host, 'port' => $port, 'encrypt' => '0']);
+            return $this->normalizeUpstreamVncParams(['host' => $host, 'port' => $port, 'encrypt' => '1']);
         }
 
         return [];

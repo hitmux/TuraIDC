@@ -67,13 +67,21 @@ final class RegisterInteractiveTurnstileAndFfraudTest extends TestCase
         $this->assertStringContainsString('REGISTER_INTERACTIVE = true', $script);
         $this->assertStringContainsString('0x4AAAAAAARegisterSiteKey', $script);
         $this->assertStringContainsString("isRegisterInteractive ? 'always' : APPEARANCE", $script);
-        $this->assertStringContainsString("isRegisterInteractive ? 'client_register' : ''", $script);
+        $this->assertStringContainsString("isRegisterInteractive ? 'client_register' : safeSceneAction", $script);
 
         Http::fake([
-            'https://challenges.cloudflare.com/turnstile/v0/siteverify' => Http::response([
-                'success' => true,
-                'action' => 'client_register',
-            ], 200),
+            'https://challenges.cloudflare.com/turnstile/v0/siteverify' => static function (HttpClientRequest $request) use ($registerFixtureVal) {
+                if (($request['secret'] ?? '') === $registerFixtureVal) {
+                    return Http::response([
+                        'success' => true,
+                        'action' => 'client_register',
+                    ], 200);
+                }
+
+                return Http::response([
+                    'success' => true,
+                ], 200);
+            },
         ]);
 
         // 注册场景应使用 register_secret_key 核验

@@ -149,8 +149,8 @@ class ServiceRenewService
         $service = $this->findUserService($user, $serviceId);
         $service = $this->healServiceProductMapping($service);
 
-        // 已取消的服务不可续费：避免创建并支付续费账单后状态仍保持取消（收了钱不交付）。
-        throw_if((int) $service->status === ServiceStatus::CANCELLED, new BusinessException('服务已取消，无法续费'));
+        // 状态机守卫：已取消、待开通、管理员暂停或非到期暂停的服务不可续费。
+        $this->assertServiceStatusAllowsRenew($service);
 
         $effectiveProduct = $this->resolveEffectiveProduct($service) ?? $service->product;
         $effectiveProductModel = $effectiveProduct instanceof Product ? $effectiveProduct : null;
@@ -503,8 +503,8 @@ class ServiceRenewService
         $service = $this->findUserService($user, $serviceId);
         $service = $this->healServiceProductMapping($service);
 
-        // 已取消的服务不可续费（与 createRenewInvoiceForUser 同一守卫）：避免收了钱不交付。
-        throw_if((int) $service->status === ServiceStatus::CANCELLED, new BusinessException('服务已取消，无法续费'));
+        // 状态机守卫（与 createRenewInvoiceForUser 同口径）：已取消、待开通、管理员暂停或非到期暂停不可续费。
+        $this->assertServiceStatusAllowsRenew($service);
 
         $effectiveProduct = $this->resolveEffectiveProduct($service) ?? $service->product;
         $effectiveProductModel = $effectiveProduct instanceof Product ? $effectiveProduct : null;
@@ -1697,10 +1697,17 @@ class ServiceRenewService
                 $this->assertNoRefundHoldForRenewInvoice($lockedInvoice, lockForUpdate: true);
             }
             $previousStatus = (int) $current->status;
+            $previousProvisionData = is_array($current->provision_data ?? null) ? $current->provision_data : [];
+            $previousSuspendedOrigin = strtolower(trim((string) ($previousProvisionData['suspended_origin'] ?? '')));
+            $previousSuspendedReason = trim((string) ($current->suspended_reason ?? ''));
+            $canRestoreSuspended = $previousStatus === ServiceStatus::EXPIRED
+                || ($previousStatus === ServiceStatus::SUSPENDED
+                    && $this->calculateRenewPricingAction()->canRestoreSuspendedOnRenew($previousSuspendedReason, $previousSuspendedOrigin));
+
             $manualOverride = ManualServiceStatusOverride::forService($current);
             $resolvedStatus = ManualServiceStatusOverride::resolveStatus(
                 $manualOverride,
-                $this->resolveRenewedStatus($previousStatus)
+                $this->resolveRenewedStatus($previousStatus, $previousSuspendedReason, $previousSuspendedOrigin)
             );
 
             // 本地续费按锁内最新到期时间顺延；上游续费仍以上游确认的到期结果为准。
@@ -1734,11 +1741,13 @@ class ServiceRenewService
             if (array_key_exists('direct_renew_checkpoint', (array) ($lockedInvoice->config_snapshot ?? []))) {
                 $mergedProvisionData['direct_renew_checkpoint'] = null;
             }
-            unset(
-                $mergedProvisionData[self::EXPIRED_SUSPENDED_AT_KEY],
-                $mergedProvisionData['expiry_suspend_requested'],
-                $mergedProvisionData['expiry_suspend_confirmed_at']
-            );
+            if ($canRestoreSuspended || $previousStatus === ServiceStatus::ACTIVE) {
+                unset(
+                    $mergedProvisionData[self::EXPIRED_SUSPENDED_AT_KEY],
+                    $mergedProvisionData['expiry_suspend_requested'],
+                    $mergedProvisionData['expiry_suspend_confirmed_at']
+                );
+            }
             $inflightInvoiceId = (int) data_get($mergedProvisionData, 'renew_inflight.invoice_id', 0);
             if ($inflightInvoiceId === 0 || $inflightInvoiceId === (int) $lockedInvoice->id) {
                 unset($mergedProvisionData['renew_inflight']);
@@ -1746,7 +1755,7 @@ class ServiceRenewService
 
             $resolvedSuspendedReason = $manualOverride !== null
                 ? ($manualOverride['suspended_reason'] ?? null)
-                : (in_array($previousStatus, [ServiceStatus::EXPIRED, ServiceStatus::SUSPENDED], true) ? null : $current->suspended_reason);
+                : ($canRestoreSuspended && $resolvedStatus === ServiceStatus::ACTIVE ? null : $current->suspended_reason);
 
             $current->forceFill([
                 'product_id' => (int) ($lockedInvoice->product_id ?: $current->product_id),
@@ -1791,8 +1800,8 @@ class ServiceRenewService
                 $nextExpiresAt,
                 $previousStatus,
                 $mergedProvisionData,
-                $manualOverride === null && in_array($previousStatus, [ServiceStatus::EXPIRED, ServiceStatus::SUSPENDED], true),
-                $manualOverride === null,
+                $manualOverride === null && $canRestoreSuspended && $resolvedStatus === ServiceStatus::ACTIVE,
+                $manualOverride === null && $resolvedStatus === ServiceStatus::ACTIVE && ($canRestoreSuspended || ($previousStatus === ServiceStatus::ACTIVE && $previousSuspendedOrigin !== 'admin')),
             ];
         }, 3);
 
@@ -2019,13 +2028,21 @@ class ServiceRenewService
         return $this->calculateRenewPricingAction()->resolveUpstreamDueDate($nextDueDate);
     }
 
-    private function resolveRenewedStatus(int $status): int
+    private function resolveRenewedStatus(int $status, ?string $suspendedReason = null, ?string $suspendedOrigin = null): int
     {
-        return $this->calculateRenewPricingAction()->resolveRenewedStatus($status)->value;
+        return $this->calculateRenewPricingAction()->resolveRenewedStatus($status, $suspendedReason, $suspendedOrigin)->value;
     }
 
     private function unsuspendUpstreamAfterRenew(Service $updatedService, int $previousStatus): void
     {
+        $provisionData = is_array($updatedService->provision_data ?? null) ? $updatedService->provision_data : [];
+        $suspendedOrigin = strtolower(trim((string) ($provisionData['suspended_origin'] ?? '')));
+        if ((int) $updatedService->status !== ServiceStatus::ACTIVE
+            || in_array($previousStatus, [ServiceStatus::PENDING, ServiceStatus::CANCELLED], true)
+            || $suspendedOrigin === 'admin') {
+            return;
+        }
+
         $pendingSuspend = data_get($updatedService->provision_data, ServiceLifecycleAutomationService::EXPIRED_SUSPEND_PENDING_KEY);
         if ((in_array($previousStatus, [ServiceStatus::EXPIRED, ServiceStatus::SUSPENDED], true) || $pendingSuspend !== null)
             && $this->suspensionService()->tryUnsuspendUpstream($updatedService, true) && $pendingSuspend !== null) {
@@ -2224,8 +2241,29 @@ class ServiceRenewService
             ->first();
     }
 
+    private function assertServiceStatusAllowsRenew(Service $service): void
+    {
+        $status = (int) $service->status;
+
+        throw_if($status === ServiceStatus::CANCELLED, new BusinessException('服务已取消，无法续费'));
+        throw_if($status === ServiceStatus::PENDING, new BusinessException('服务尚未开通，无法续费'));
+
+        if ($status === ServiceStatus::SUSPENDED) {
+            $provisionData = $this->serviceProvisionData($service);
+            $suspendedOrigin = strtolower(trim((string) ($provisionData['suspended_origin'] ?? '')));
+            $suspendedReason = trim((string) ($service->suspended_reason ?? ''));
+
+            throw_if($suspendedOrigin === 'admin', new BusinessException('服务已被管理员暂停，无法续费，请联系客服处理'));
+            throw_if(
+                $suspendedReason !== Service::SUSPENDED_REASON_EXPIRED,
+                new BusinessException('当前暂停状态不支持续费，请联系客服处理')
+            );
+        }
+    }
+
     private function assertRenewStillAvailable(User $user, Service $service, string $cycle): void
     {
+        $this->assertServiceStatusAllowsRenew($service);
         $latest = $this->latestPaidRenewInvoice($user, $service, $cycle);
         throw_if($latest instanceof Invoice && ! $this->isRenewInvoiceFulfilled($latest, $service),
             new BusinessException('已有续费账单完成支付，请刷新实例状态后重试'));

@@ -94,7 +94,7 @@ class AdminSettingsSanitizationTest extends TestCase
 
     public function test_json_settings_are_not_mangled(): void
     {
-        Sanctum::actingAs($this->createAdmin([AdminPermissions::SETTINGS_MANAGE]));
+        Sanctum::actingAs($this->createAdmin([AdminPermissions::SETTINGS_MANAGE, AdminPermissions::SITE_MANAGE]));
 
         // home_hero.slides 这类结构化配置整串剥标签会破坏 JSON 结构，必须原样落库。
         $slides = json_encode(

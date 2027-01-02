@@ -363,7 +363,7 @@ class NotificationTemplateApiTest extends TestCase
                 ->assertJsonPath('data.failed_count', 1)
                 ->assertJsonPath('data.results.0.recipient', $failedPhone)
                 ->assertJsonPath('data.results.0.status', 'failed')
-                ->assertJsonPath('data.results.0.error', '短信供应商拒绝发送');
+                ->assertJsonPath('data.results.0.error', '发送渠道调用失败，请检查渠道配置或查看服务端日志');
 
             $this->assertCount(1, $driver->messageRequests);
             $this->assertSame($failedPhone, $driver->messageRequests[0]->phone);

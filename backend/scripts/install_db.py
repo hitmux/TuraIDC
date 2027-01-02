@@ -20,14 +20,17 @@ schema baseline 更新方式：
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from typing import Iterator
 
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -219,11 +222,45 @@ def ensure_command(command: str, message: str) -> None:
         fail(message)
 
 
-def mysql_env(db_password: str) -> dict[str, str]:
+def escape_cnf_value(value: str) -> str:
+    if "\n" in value or "\r" in value:
+        fail("数据库凭据包含非法换行控制字符，拒绝写入临时凭据文件")
+    return value.replace("\\", "\\\\").replace('"', '\\"')
+
+
+@contextlib.contextmanager
+def mysql_defaults_extra_file(db_password: str) -> Iterator[Path | None]:
+    """使用 0600 临时 defaults-extra-file 传递 MySQL 密码，避免通过 MYSQL_PWD 环境变量暴露。"""
+    if not db_password:
+        yield None
+        return
+
+    escaped_password = escape_cnf_value(db_password)
+    fd, raw_path = tempfile.mkstemp(prefix="turaidc-mysql-", suffix=".cnf")
+    tmp_path = Path(raw_path)
+    try:
+        if hasattr(os, "fchmod"):
+            os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(f'[client]\npassword="{escaped_password}"\n')
+        yield tmp_path
+    finally:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def mysql_env() -> dict[str, str]:
     env = os.environ.copy()
-    if db_password:
-        env["MYSQL_PWD"] = db_password
+    env.pop("MYSQL_PWD", None)
     return env
+
+
+def with_defaults_extra_file(args: list[str], defaults_file: Path | None) -> list[str]:
+    if defaults_file is None:
+        return list(args)
+    return [args[0], f"--defaults-extra-file={defaults_file}", *args[1:]]
 
 
 def php_mysql_env(
@@ -313,11 +350,12 @@ def run_mysql_sql(
         log(f"dry-run: mysql -e {sql}")
         return
 
-    run_command(
-        mysql_base_args + ["-e", sql],
-        env=mysql_env(db_password),
-        capture=True,
-    )
+    with mysql_defaults_extra_file(db_password) as defaults_file:
+        run_command(
+            with_defaults_extra_file(mysql_base_args, defaults_file) + ["-e", sql],
+            env=mysql_env(),
+            capture=True,
+        )
 
 
 def php_pdo_bootstrap(*, with_database: bool) -> str:
@@ -511,11 +549,12 @@ def query_mysql_value(
     db_password: str,
     sql: str,
 ) -> str:
-    completed = run_command(
-        mysql_base_args + ["-Nse", sql],
-        env=mysql_env(db_password),
-        capture=True,
-    )
+    with mysql_defaults_extra_file(db_password) as defaults_file:
+        completed = run_command(
+            with_defaults_extra_file(mysql_base_args, defaults_file) + ["-Nse", sql],
+            env=mysql_env(),
+            capture=True,
+        )
     assert completed is not None
     return (completed.stdout or "").strip()
 
@@ -555,6 +594,8 @@ def run_default_data_bootstrap(*, dry_run: bool, base_env: dict[str, str] | None
 
 def main() -> int:
     global ENV_FILE
+    if hasattr(signal, "SIGTERM"):
+        signal.signal(signal.SIGTERM, lambda _signum, _frame: (_ for _ in ()).throw(SystemExit(143)))
     args = parse_args()
 
     try:

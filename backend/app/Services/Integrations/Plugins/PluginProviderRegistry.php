@@ -30,6 +30,16 @@ class PluginProviderRegistry
     private const ENABLED_PROVIDERS_CACHE_TTL_SECONDS = 300;
 
     /**
+     * 官方已审核 addons 插件允许挂载的 /api/v2/admin/* 受控路由前缀白名单（按 slug 隔离）。
+     * 未列入白名单的 addons 插件不得注册任何管理端或内部接口路由。
+     *
+     * @var array<string, list<string>>
+     */
+    private const ADDON_ADMIN_ROUTE_PREFIX_ALLOWLIST = [
+        'auto_refund' => ['api/v2/admin/auto-refund'],
+    ];
+
+    /**
      * @var array<string, bool>
      */
     private array $bootedProviders = [];
@@ -243,6 +253,7 @@ class PluginProviderRegistry
      * @return array{
      *     routes: array<int, string>,
      *     route_map: array<string, string>,
+     *     route_uris: array<string, string>,
      *     schedules: list<string>,
      *     middleware: array<string, string>,
      *     middleware_groups: array<string, list<string>>,
@@ -257,6 +268,7 @@ class PluginProviderRegistry
 
         $routes = [];
         $routeMap = [];
+        $routeUris = [];
         foreach ($router->getRoutes()->getRoutes() as $route) {
             $methods = $route->methods();
             sort($methods);
@@ -275,6 +287,7 @@ class PluginProviderRegistry
 
             $routes[] = $fingerprint;
             $routeMap[$key] = $fingerprint;
+            $routeUris[$key] = ltrim(strtolower((string) $route->uri()), '/');
         }
 
         $middleware = [];
@@ -312,6 +325,7 @@ class PluginProviderRegistry
         return [
             'routes' => $routes,
             'route_map' => $routeMap,
+            'route_uris' => $routeUris,
             'schedules' => $schedules,
             'middleware' => $middleware,
             'middleware_groups' => $middlewareGroups,
@@ -325,6 +339,7 @@ class PluginProviderRegistry
      * @param  array{
      *     routes: array<int, string>,
      *     route_map: array<string, string>,
+     *     route_uris: array<string, string>,
      *     schedules: list<string>,
      *     middleware: array<string, string>,
      *     middleware_groups: array<string, list<string>>,
@@ -343,19 +358,37 @@ class PluginProviderRegistry
         $now = $this->captureSystemLevelRegistrations($router, $schedule, $kernel);
         $violations = [];
 
-        // addons 域插件（如 ZJMF Bridge）以提供对外扩展接口为核心能力，
+        // addons 域插件（如 ZJMF Bridge / auto_refund）以提供对外扩展接口为核心能力，
         // 允许注册自己的新路由与中间件别名，但禁止覆盖/篡改既有核心路由或中间件别名、
-        // 修改任何中间件组、注册 HTTP Kernel 全局中间件或系统级调度。
+        // 禁止注册未授权的 /internal/*、/api/internal/*、/install/* 或任意 /api/v2/admin/* 前缀、
+        // 禁止修改任何中间件组、注册 HTTP Kernel 全局中间件或系统级调度。
         $isAddon = $manifest->domain === PluginDomain::ADDONS;
 
         if ($now['patterns'] !== $baseline['patterns'] || (! $isAddon && $now['routes'] !== $baseline['routes'])) {
             $violations[] = '系统级路由';
         } elseif ($isAddon) {
+            $routeViolated = false;
             foreach ($baseline['route_map'] as $routeKey => $routeFingerprint) {
                 if (($now['route_map'][$routeKey] ?? null) !== $routeFingerprint) {
-                    $violations[] = '系统级路由';
+                    $routeViolated = true;
                     break;
                 }
+            }
+
+            if (! $routeViolated) {
+                foreach ($now['route_uris'] as $routeKey => $routeUri) {
+                    if (array_key_exists($routeKey, $baseline['route_uris'])) {
+                        continue;
+                    }
+                    if (! $this->isAddonRouteUriAllowed($manifest->slug, $routeUri)) {
+                        $routeViolated = true;
+                        break;
+                    }
+                }
+            }
+
+            if ($routeViolated) {
+                $violations[] = '系统级路由';
             }
         }
 
@@ -394,6 +427,39 @@ class PluginProviderRegistry
         ]);
 
         throw new PluginBoundaryViolationException('插件 Provider 不得注册系统级'.implode('、', $violations).'，已拒绝激活');
+    }
+
+    /**
+     * 校验 addons 插件新注册路由的前缀边界：
+     * - 严禁任何插件注册 internal/*、api/internal/*、install/* 或包含路径穿越段的路由；
+     * - /api/v2/admin/* 前缀仅允许白名单内官方 addons 在声明的隔离前缀下注册。
+     */
+    private function isAddonRouteUriAllowed(string $slug, string $normalizedUri): bool
+    {
+        $uri = trim(preg_replace('#/+#', '/', strtolower(trim($normalizedUri))) ?? '', '/');
+        if ($uri === '' || str_contains($uri, '..')) {
+            return false;
+        }
+
+        foreach (['internal', 'api/internal', 'install'] as $forbiddenPrefix) {
+            if ($uri === $forbiddenPrefix || str_starts_with($uri, $forbiddenPrefix.'/')) {
+                return false;
+            }
+        }
+
+        if ($uri === 'api/v2/admin' || str_starts_with($uri, 'api/v2/admin/')) {
+            $allowedPrefixes = self::ADDON_ADMIN_ROUTE_PREFIX_ALLOWLIST[$slug] ?? [];
+            foreach ($allowedPrefixes as $allowedPrefix) {
+                $prefix = trim(strtolower($allowedPrefix), '/');
+                if ($uri === $prefix || str_starts_with($uri, $prefix.'/')) {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        return true;
     }
 
     /**

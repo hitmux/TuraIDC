@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Services\ClientServiceConsole;
 
+use App\Constants\BillingCycle;
 use App\Constants\InvoiceStatus;
 use App\Constants\OrderStatus;
 use App\Constants\OrderType;
@@ -26,6 +27,7 @@ use App\Services\System\SettingService;
 use App\Services\Upstream\Contracts\ProvidesConsoleCatalog;
 use App\Services\Upstream\ProviderResolver;
 use App\Support\OrderInvoiceNoGenerator;
+use App\ValueObjects\Money;
 use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\Cache;
@@ -119,6 +121,11 @@ class ServiceTrafficPackageService
                     return null;
                 }
 
+                $priceMoney = Money::parseOrZero($item['price'] ?? null, allowRounding: true);
+                if (! $priceMoney->isPositive()) {
+                    return null;
+                }
+
                 $label = trim((string) ($item['label'] ?? ''));
                 if ($label === '') {
                     $label = $this->formatTrafficAmount($targetValue);
@@ -129,7 +136,7 @@ class ServiceTrafficPackageService
                     'name' => $label.' 流量包',
                     'label' => $label,
                     'capacity' => $targetValue,
-                    'price' => number_format(max((float) ($item['price'] ?? 0), 0), 2, '.', ''),
+                    'price' => $priceMoney->toYuanString(),
                     'leave' => 1,
                     // 魔方财务 3.8.0 起按计费方式渲染，一次性流量包给 one_time
                     'billing_mode' => 'one_time',
@@ -238,154 +245,203 @@ class ServiceTrafficPackageService
     public function createInvoiceForUser(User $user, int $serviceId, array $selection, array $context = []): Invoice
     {
         $service = $this->findManagedService($user, $serviceId);
+        $this->assertServiceAllowsTrafficPackage($service);
         $quote = $this->quoteForService($service, $selection);
         $product = $service->product;
 
         throw_if(! $product, new BusinessException('服务关联商品不存在，无法创建流量包账单'));
 
-        $existingInvoice = Invoice::query()
-            ->where('user_id', (int) $user->id)
-            ->where('service_id', (int) $service->id)
-            ->where('type', OrderType::UPGRADE)
-            ->where('status', InvoiceStatus::UNPAID)
-            ->latest('id')
-            ->first();
+        $payableMoney = Money::parseOrZero($quote['pricing']['amount'] ?? null, allowRounding: true);
+        throw_if(! $payableMoney->isPositive(), new BusinessException('流量包金额必须至少为 0.01 元', 42200));
+        $amountFormatted = $payableMoney->toYuanString();
 
-        if ($existingInvoice instanceof Invoice) {
-            $sameConfigOption = (array) data_get($existingInvoice->config_pricing_snapshot ?? [], 'meta.configoption', []) === $quote['configoption'];
-            $sameKind = (string) data_get($existingInvoice->config_pricing_snapshot ?? [], 'meta.kind', '') === self::TRAFFIC_ORDER_KIND;
-            $sameAmount = round((float) ($existingInvoice->amount ?? 0), 2) === round((float) $quote['pricing']['amount'], 2);
+        $invoice = null;
+        $reusedInvoice = false;
 
-            if ($sameKind && $sameConfigOption && $sameAmount) {
-                $displayPayload = (new ProductDisplayNameResolver)->resolveForProduct($product, (array) ($existingInvoice->config_snapshot ?? []));
+        for ($attempt = 0; $attempt < 5; $attempt++) {
+            $result = DB::transaction(function () use ($user, $service, $product, $quote, $amountFormatted, $context): array {
+                $lockedService = Service::query()->lockForUpdate()->find((int) $service->id);
+                if (! $lockedService instanceof Service) {
+                    throw new BusinessException('服务不存在，无法创建流量包账单', 40400);
+                }
+
+                $this->assertServiceAllowsTrafficPackage($lockedService);
+                $this->assertNoPaidUnfulfilledUpgradeInvoice($lockedService);
+
+                $existingInvoice = Invoice::query()
+                    ->where('user_id', (int) $user->id)
+                    ->where('service_id', (int) $lockedService->id)
+                    ->where('type', OrderType::UPGRADE)
+                    ->where('status', InvoiceStatus::UNPAID)
+                    ->lockForUpdate()
+                    ->latest('id')
+                    ->first();
+
+                if ($existingInvoice instanceof Invoice) {
+                    $sameConfigOption = (array) data_get($existingInvoice->config_pricing_snapshot ?? [], 'meta.configoption', []) === $quote['configoption'];
+                    $sameKind = (string) data_get($existingInvoice->config_pricing_snapshot ?? [], 'meta.kind', '') === self::TRAFFIC_ORDER_KIND;
+                    $sameAmount = Money::parseOrZero($existingInvoice->amount, allowRounding: true)->equals($payableMoney = Money::parseOrZero($amountFormatted, allowRounding: true)) && $payableMoney->isPositive();
+
+                    if ($sameKind && $sameConfigOption && $sameAmount) {
+                        $existingInvoice->loadMissing('order');
+                        if (! $existingInvoice->order instanceof Order) {
+                            $displayPayload = (new ProductDisplayNameResolver)->resolveForProduct($product, (array) ($existingInvoice->config_snapshot ?? []));
+                            $productSpecDisplay = $displayPayload['product_spec_display'];
+                            $orderNo = OrderInvoiceNoGenerator::deriveOrderNoFromInvoiceNo((string) $existingInvoice->invoice_no)
+                                ?? Order::generateOrderNo();
+                            $this->createTrafficPackageOrderForInvoice($existingInvoice, $lockedService, $product, $productSpecDisplay, $orderNo, $context);
+                        }
+
+                        return [
+                            'action' => 'reused',
+                            'invoice' => $existingInvoice->fresh(['product:id,product_type,product_group_id,service_type_code,config_options,purchase_requires', 'service', 'order'])
+                                ?? $existingInvoice->loadMissing(['product:id,product_type,product_group_id,service_type_code,config_options,purchase_requires', 'service', 'order']),
+                        ];
+                    }
+
+                    return [
+                        'action' => 'cancel',
+                        'invoice_id' => (int) $existingInvoice->id,
+                    ];
+                }
+
+                $displayPayload = (new ProductDisplayNameResolver)->resolveForProduct($product);
                 $productSpecDisplay = $displayPayload['product_spec_display'];
-                $this->ensureTrafficPackageOrderForInvoice($existingInvoice, $service, $product, $productSpecDisplay, $context);
-                $existingInvoice = $existingInvoice->fresh(['product:id,product_type,product_group_id,service_type_code,config_options,purchase_requires', 'service', 'order']) ?? $existingInvoice;
+                $orderNo = Order::generateOrderNo();
+                $created = Invoice::query()->create([
+                    'invoice_no' => Invoice::generateInvoiceNoFromOrderNo($orderNo),
+                    'user_id' => (int) $lockedService->user_id,
+                    'product_id' => (int) $product->id,
+                    'product_spec_snapshot' => $productSpecDisplay,
+                    'product_type_snapshot' => (string) $product->product_type,
+                    'service_id' => (int) $lockedService->id,
+                    'type' => OrderType::UPGRADE,
+                    'amount' => $amountFormatted,
+                    'discount' => '0.00',
+                    'paid_amount' => '0.00',
+                    'billing_cycle' => (string) ($quote['pricing']['billing_cycle'] ?: 'one_time'),
+                    'quantity' => 1,
+                    'config_snapshot' => [
+                        'flow_limit' => $quote['selection']['target_snapshot'],
+                    ],
+                    'config_pricing_snapshot' => [
+                        'base_amount' => '0.00',
+                        'config_amount' => $amountFormatted,
+                        'setup_fee' => '0.00',
+                        'items' => [[
+                            'field' => 'flow_limit',
+                            'label' => '流量',
+                            'value_label' => (string) $quote['selection']['target_label'],
+                            'amount' => $amountFormatted,
+                        ]],
+                        'meta' => [
+                            'kind' => self::TRAFFIC_ORDER_KIND,
+                            'mode' => (string) ($quote['mode'] ?? 'upgradeconfig'),
+                            'configoption' => $quote['configoption'],
+                            'flow_packet_id' => (int) ($quote['flow_packet_id'] ?? 0),
+                            'option_id' => (int) $quote['selection']['option_id'],
+                            'target_label' => (string) $quote['selection']['target_label'],
+                            'target_snapshot' => $quote['selection']['target_snapshot'],
+                            'current_label' => (string) $quote['selection']['current_label'],
+                            'service_id' => (int) $lockedService->id,
+                            'service_name' => (string) $lockedService->name,
+                            'upstream_host_id' => (int) $quote['upstream_host_id'],
+                        ],
+                    ],
+                    'status' => InvoiceStatus::UNPAID,
+                    'due_date' => now()->addDays(7),
+                    'trace_id' => (string) ($context['trace_id'] ?? ''),
+                ]);
 
-                $this->operationLogService->writeServiceConsoleLog($service, 'service.console.traffic_package.invoice.create', [
-                    'category' => 'upgrade',
-                    'summary' => '获取待支付流量包账单',
-                    'amount' => (string) $quote['pricing']['amount'],
-                    'invoice_id' => (int) $existingInvoice->id,
-                    'invoice_no' => (string) $existingInvoice->invoice_no,
-                    'traffic_label' => (string) $quote['selection']['target_label'],
-                    'reused_invoice' => true,
-                ], $context);
+                $this->invoiceService->syncProjection($created);
+                $this->createTrafficPackageOrderForInvoice($created, $lockedService, $product, $productSpecDisplay, $orderNo, $context);
 
-                return $existingInvoice;
+                return [
+                    'action' => 'created',
+                    'invoice' => $created->load(['product:id,product_type,product_group_id,service_type_code,config_options,purchase_requires', 'service', 'order']),
+                ];
+            });
+
+            if (in_array($result['action'], ['reused', 'created'], true)) {
+                $invoice = $result['invoice'];
+                $reusedInvoice = $result['action'] === 'reused';
+                break;
             }
 
-            app(CheckoutService::class)->cancel($existingInvoice, array_merge($context, [
-                'actor_type' => (string) ($context['actor_type'] ?? 'system'),
-                'actor_user_id' => (int) ($context['actor_user_id'] ?? $user->id),
-                'actor_name' => (string) ($context['actor_name'] ?? ($user->display_name ?? $user->nickname ?? $user->email ?? '')),
-                'reason' => 'traffic_package_invoice_replaced',
-            ]));
+            $cancelInvoiceId = $result['invoice_id'];
+            if ($cancelInvoiceId > 0) {
+                $toCancel = Invoice::query()->find($cancelInvoiceId);
+                if ($toCancel instanceof Invoice && (int) $toCancel->status === InvoiceStatus::UNPAID) {
+                    app(CheckoutService::class)->cancel($toCancel, array_merge($context, [
+                        'actor_type' => (string) ($context['actor_type'] ?? 'system'),
+                        'actor_user_id' => (int) ($context['actor_user_id'] ?? $user->id),
+                        'actor_name' => (string) ($context['actor_name'] ?? ($user->display_name ?? $user->nickname ?? $user->email ?? '')),
+                        'reason' => 'traffic_package_invoice_replaced',
+                    ]));
+                }
+            }
         }
 
-        $invoice = DB::transaction(function () use ($service, $product, $quote, $context) {
-            $displayPayload = (new ProductDisplayNameResolver)->resolveForProduct($product);
-            $productSpecDisplay = $displayPayload['product_spec_display'];
-            $orderNo = Order::generateOrderNo();
-            $invoice = Invoice::query()->create([
-                'invoice_no' => Invoice::generateInvoiceNoFromOrderNo($orderNo),
-                'user_id' => (int) $service->user_id,
-                'product_id' => (int) $product->id,
-                'product_spec_snapshot' => $productSpecDisplay,
-                'product_type_snapshot' => (string) $product->product_type,
-                'service_id' => (int) $service->id,
-                'type' => OrderType::UPGRADE,
-                'amount' => (string) $quote['pricing']['amount'],
-                'discount' => '0.00',
-                'paid_amount' => '0.00',
-                'billing_cycle' => (string) ($quote['pricing']['billing_cycle'] ?: 'one_time'),
-                'quantity' => 1,
-                'config_snapshot' => [
-                    'flow_limit' => $quote['selection']['target_snapshot'],
-                ],
-                'config_pricing_snapshot' => [
-                    'base_amount' => '0.00',
-                    'config_amount' => (string) $quote['pricing']['amount'],
-                    'setup_fee' => '0.00',
-                    'items' => [[
-                        'field' => 'flow_limit',
-                        'label' => '流量',
-                        'value_label' => (string) $quote['selection']['target_label'],
-                        'amount' => (string) $quote['pricing']['amount'],
-                    ]],
-                    'meta' => [
-                        'kind' => self::TRAFFIC_ORDER_KIND,
-                        'mode' => (string) ($quote['mode'] ?? 'upgradeconfig'),
-                        'configoption' => $quote['configoption'],
-                        'flow_packet_id' => (int) ($quote['flow_packet_id'] ?? 0),
-                        'option_id' => (int) $quote['selection']['option_id'],
-                        'target_label' => (string) $quote['selection']['target_label'],
-                        'target_snapshot' => $quote['selection']['target_snapshot'],
-                        'current_label' => (string) $quote['selection']['current_label'],
-                        'service_id' => (int) $service->id,
-                        'service_name' => (string) $service->name,
-                        'upstream_host_id' => (int) $quote['upstream_host_id'],
-                    ],
-                ],
-                'status' => InvoiceStatus::UNPAID,
-                'due_date' => now()->addDays(7),
-                'trace_id' => (string) ($context['trace_id'] ?? ''),
-            ]);
-
-            $this->invoiceService->syncProjection($invoice);
-            $this->createTrafficPackageOrderForInvoice($invoice, $service, $product, $productSpecDisplay, $orderNo);
-
-            return $invoice->load(['product:id,product_type,product_group_id,service_type_code,config_options,purchase_requires', 'service', 'order']);
-        });
+        if (! $invoice instanceof Invoice) {
+            throw new BusinessException('流量包账单状态正在变更，请稍后重试', 40900);
+        }
 
         $this->operationLogService->writeServiceConsoleLog($service, 'service.console.traffic_package.invoice.create', [
             'category' => 'upgrade',
-            'summary' => '创建流量包账单',
-            'amount' => (string) $quote['pricing']['amount'],
+            'summary' => $reusedInvoice ? '获取待支付流量包账单' : '创建流量包账单',
+            'amount' => $amountFormatted,
             'invoice_id' => (int) $invoice->id,
             'invoice_no' => (string) $invoice->invoice_no,
             'traffic_label' => (string) $quote['selection']['target_label'],
-            'reused_invoice' => false,
+            'reused_invoice' => $reusedInvoice,
         ], $context);
 
         return $invoice;
     }
 
-    private function ensureTrafficPackageOrderForInvoice(
-        Invoice $invoice,
-        Service $service,
-        Product $product,
-        string $productSpecDisplay,
-        array $context = [],
-    ): Order {
-        $invoice->loadMissing('order');
+    private function assertServiceAllowsTrafficPackage(Service $service): void
+    {
+        throw_if(
+            BillingCycle::normalize((string) ($service->billing_cycle ?? '')) === BillingCycle::ON_TRIAL,
+            new BusinessException('试用服务不支持购买流量包，请先完成转正续费', 42200, 422)
+        );
+        throw_if(
+            (int) $service->status !== ServiceStatus::ACTIVE,
+            new BusinessException('仅已开通状态的实例支持购买流量包', 42200)
+        );
+    }
 
-        if ($invoice->order instanceof Order) {
-            return $invoice->order;
-        }
+    private function assertNoPaidUnfulfilledUpgradeInvoice(Service $service): void
+    {
+        $paidInvoices = Invoice::query()
+            ->where('service_id', (int) $service->id)
+            ->where('type', OrderType::UPGRADE)
+            ->where('status', InvoiceStatus::PAID)
+            ->with('order')
+            ->get();
 
-        return DB::transaction(function () use ($invoice, $service, $product, $productSpecDisplay, $context): Order {
-            $lockedInvoice = Invoice::query()
-                ->lockForUpdate()
-                ->with('order')
-                ->findOrFail((int) $invoice->id);
+        $provisionData = $this->serviceProvisionData($service);
+        $lastCompletedLocalInvoiceId = (int) data_get($provisionData, 'last_upgrade_local_invoice_id', 0);
 
-            if ($lockedInvoice->order instanceof Order) {
-                return $lockedInvoice->order;
+        foreach ($paidInvoices as $paidInvoice) {
+            $order = $paidInvoice->order;
+            if ($order instanceof Order) {
+                if (in_array((int) $order->status, [OrderStatus::COMPLETED, OrderStatus::CANCELLED, OrderStatus::REFUNDED], true)) {
+                    continue;
+                }
+
+                throw new BusinessException('当前实例存在已支付待履约的升级或流量包账单，请等待处理完成后再试', 42200);
             }
 
-            $orderNo = OrderInvoiceNoGenerator::deriveOrderNoFromInvoiceNo((string) $lockedInvoice->invoice_no)
-                ?? Order::generateOrderNo();
+            $snapshot = is_array($paidInvoice->config_snapshot ?? null) ? $paidInvoice->config_snapshot : [];
+            if (($lastCompletedLocalInvoiceId > 0 && (int) $paidInvoice->id === $lastCompletedLocalInvoiceId)
+                || ($snapshot['fulfillment_pending'] ?? null) === false
+                || ! empty($snapshot['fulfillment_cleared_at'])) {
+                continue;
+            }
 
-            return $this->createTrafficPackageOrderForInvoice(
-                $lockedInvoice,
-                $service,
-                $product,
-                $productSpecDisplay,
-                $orderNo,
-                $context
-            );
-        });
+            throw new BusinessException('当前实例存在已支付待履约的升级或流量包账单，请等待处理完成后再试', 42200);
+        }
     }
 
     private function createTrafficPackageOrderForInvoice(
@@ -461,6 +517,15 @@ class ServiceTrafficPackageService
 
         throw_if(! in_array((int) $order->status, [OrderStatus::PAID, OrderStatus::PROCESSING], true),
             new BusinessException('订单状态已变化，暂不能履约'));
+
+        // 履约前再次校验实付金额为正值且实例处于有效非试用状态，阻断异常 0 元流量包履约
+        $orderAmount = Money::parseOrZero($order->amount, allowRounding: true);
+        $orderPaidAmount = Money::parseOrZero($order->paid_amount, allowRounding: true);
+        throw_if(
+            ! $orderAmount->isPositive() || ! $orderPaidAmount->isPositive(),
+            new BusinessException('流量包订单金额异常，已拒绝履约')
+        );
+        $this->assertServiceAllowsTrafficPackage($service);
 
         $meta = (array) data_get($order->config_pricing_snapshot ?? [], 'meta', []);
         $mode = (string) ($meta['mode'] ?? 'upgradeconfig');
@@ -672,6 +737,13 @@ class ServiceTrafficPackageService
      */
     public function processPaidTrafficPackageInvoice(Invoice $invoice): ?Service
     {
+        $invoiceAmount = Money::parseOrZero($invoice->amount, allowRounding: true);
+        $invoicePaidAmount = Money::parseOrZero($invoice->paid_amount, allowRounding: true);
+        throw_if(
+            ! $invoiceAmount->isPositive() || ! $invoicePaidAmount->isPositive(),
+            new BusinessException('流量包账单金额异常，已拒绝履约')
+        );
+
         $invoice->loadMissing(['order.service.product.supplier', 'order.product.supplier']);
 
         if ($invoice->order) {
@@ -690,7 +762,9 @@ class ServiceTrafficPackageService
     {
         $context = $this->loadTrafficPackageContext($service);
         $selectionMeta = $this->resolveTrafficSelection($context['packages'], $context['host'], $selection);
-        $payableAmount = round((float) ($selectionMeta['price'] ?? 0), 2);
+        $payableMoney = Money::parseOrZero($selectionMeta['price'] ?? null, allowRounding: true);
+        throw_if(! $payableMoney->isPositive(), new BusinessException('当前流量包价格无效，请联系管理员检查配置', 42200));
+        $payableFormatted = $payableMoney->toYuanString();
         $mode = (string) ($context['mode'] ?? 'upgradeconfig');
 
         return [
@@ -703,8 +777,8 @@ class ServiceTrafficPackageService
             'mode' => $mode,
             'flow_packet_id' => (int) ($selectionMeta['flow_packet_id'] ?? 0),
             'pricing' => [
-                'amount' => number_format($payableAmount, 2, '.', ''),
-                'original_amount' => number_format($payableAmount, 2, '.', ''),
+                'amount' => $payableFormatted,
+                'original_amount' => $payableFormatted,
                 'discount_amount' => '0.00',
                 'billing_cycle' => 'one_time',
             ],
@@ -1192,6 +1266,7 @@ class ServiceTrafficPackageService
 
                 $label = $this->resolveTrafficSubOptionLabel($item, $targetValue);
                 $price = '0.00';
+                $priceValid = false;
 
                 try {
                     $previewResponse = $catalog->previewHostConfigUpgrade(
@@ -1202,9 +1277,13 @@ class ServiceTrafficPackageService
                     );
                     $this->detailService->assertSuccess($previewResponse, '预览流量包报价');
                     $previewPayload = $this->detailService->extractPayload($previewResponse);
-                    $price = number_format($this->resolvePreviewPayableAmount($previewPayload), 2, '.', '');
+                    $priceMoney = Money::parseOrZero($this->resolvePreviewPayableAmount($previewPayload), allowRounding: true);
+                    if ($priceMoney->isPositive()) {
+                        $price = $priceMoney->toYuanString();
+                        $priceValid = true;
+                    }
                 } catch (\Throwable $exception) {
-                    Log::warning('[流量包拉取] 预览上游价格失败，已回退为 0.00', [
+                    Log::warning('[流量包拉取] 预览上游价格失败，已回退为 0.00 并禁用该档位', [
                         'supplier_id' => (int) $supplier->id,
                         'host_id' => $hostId,
                         'option_id' => $optionId,
@@ -1218,7 +1297,7 @@ class ServiceTrafficPackageService
                     'label' => $label,
                     'target_value' => $targetValue,
                     'price' => $price,
-                    'enabled' => 1,
+                    'enabled' => $priceValid ? 1 : 0,
                     'sort_order' => $index + 1,
                     'option_id' => $optionId,
                     'sub_id' => $subId,
@@ -1250,11 +1329,14 @@ class ServiceTrafficPackageService
                     return null;
                 }
 
+                $price = $this->resolveProductOptionPrice($item);
+                $priceValid = Money::parseOrZero($price, allowRounding: true)->isPositive();
+
                 return [
                     'label' => $this->resolveTrafficSubOptionLabel($item, $targetValue),
                     'target_value' => $targetValue,
-                    'price' => $this->resolveProductOptionPrice($item),
-                    'enabled' => 1,
+                    'price' => $price,
+                    'enabled' => $priceValid ? 1 : 0,
                     'sort_order' => $index + 1,
                     'option_id' => (int) ($option['id'] ?? 0),
                     'sub_id' => (int) ($item['id'] ?? 0),
@@ -1285,6 +1367,11 @@ class ServiceTrafficPackageService
                     return null;
                 }
 
+                $priceMoney = Money::parseOrZero($item['price'] ?? null, allowRounding: true);
+                if (! $priceMoney->isPositive()) {
+                    return null;
+                }
+
                 $label = trim((string) ($item['label'] ?? ''));
                 if ($label === '') {
                     $label = $this->formatTrafficAmount($targetValue);
@@ -1295,7 +1382,7 @@ class ServiceTrafficPackageService
                     'target_value' => $targetValue,
                     'target_label' => $label,
                     'label' => $label,
-                    'price' => (string) ($item['price'] ?? '0.00'),
+                    'price' => $priceMoney->toYuanString(),
                     'sort_order' => max((int) ($item['sort_order'] ?? 0), 0),
                     'configoption' => $configoption,
                 ];
@@ -1337,6 +1424,11 @@ class ServiceTrafficPackageService
                     return null;
                 }
 
+                $priceMoney = Money::parseOrZero($item['price'] ?? null, allowRounding: true);
+                if (! $priceMoney->isPositive()) {
+                    return null;
+                }
+
                 $label = trim((string) ($item['label'] ?? ''));
                 if ($label === '') {
                     $label = $this->formatTrafficAmount($targetValue);
@@ -1347,7 +1439,7 @@ class ServiceTrafficPackageService
                     'target_value' => $targetValue,
                     'target_label' => $label,
                     'label' => $label,
-                    'price' => (string) ($item['price'] ?? '0.00'),
+                    'price' => $priceMoney->toYuanString(),
                     'sort_order' => max((int) ($item['sort_order'] ?? 0), 0),
                     'configoption' => [],
                     'flow_packet_id' => (int) ($matched['flow_packet_id'] ?? 0),

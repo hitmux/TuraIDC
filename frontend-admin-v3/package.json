@@ -21,7 +21,7 @@
   "dependencies": {
     "@turaidc/shared": "file:../shared",
     "@vueuse/core": "^14.4.0",
-    "axios": "^1.21.0",
+    "axios": "^1.22.0",
     "dayjs": "^1.11.23",
     "echarts": "^6.1.0",
     "lodash-es": "^4.18.1",

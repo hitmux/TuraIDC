@@ -1,11 +1,11 @@
-export function normalizeExternalLink(value) {
-  const normalized = String(value || '').trim().replace(/^`\s*|\s*`$/g, '')
-  if (!normalized) return ''
+import { sanitizeHttpUrl } from "@turaidc/shared/runtime";
 
-  try {
-    const url = new URL(normalized)
-    return /^https?:$/.test(url.protocol) ? url.toString() : ''
-  } catch {
-    return ''
-  }
+export function normalizeExternalLink(value) {
+  const normalized = String(value || "")
+    .trim()
+    .replace(/^`\s*|\s*`$/g, "")
+    .trim();
+  if (!normalized) return "";
+
+  return sanitizeHttpUrl(normalized);
 }

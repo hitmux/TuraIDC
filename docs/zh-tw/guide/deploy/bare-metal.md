@@ -1,6 +1,6 @@
 ---
 source: guide/deploy/bare-metal.md
-sourceHash: ef73237484499c764ef800c3f32a80e9abaa99efe5a29de4bb07c3a2b05cd951
+sourceHash: a6486183609c17e41734ab5b0817f4c86688c8e89bb2a43ba9e3afe044dc3e2d
 generated: zh-tw
 ---
 
@@ -375,6 +375,18 @@ server {
     add_header Referrer-Policy $turaidc_backend_api_referrer_policy always;
     add_header Permissions-Policy $turaidc_backend_api_permissions_policy always;
 
+    # 显式封堵内部子系统控制面，防止经 L2/L3（127.0.0.1:10080 -> 127.0.0.1:8080）链路穿透；
+    # 本机 Go 边车（turaidc-edge）通过下方独立 127.0.0.1:8089 内部控制面端口直连
+    location = /api/internal {
+        return 404;
+    }
+    location ^~ /api/internal/ {
+        return 404;
+    }
+    location ~* ^/index\.php/api/internal(?:/|$) {
+        return 404;
+    }
+
     # VNC WebSocket 仅由 API 站点转发到内部 Relay
     location ^~ /ws/vnc {
         proxy_http_version 1.1;
@@ -446,6 +458,51 @@ server {
 
     location ~ /\.(?!well-known) {
         deny all;
+    }
+}
+
+# 本機迴環專用內部控制面監聽塊（供同機 Go 邊車 turaidc-edge 呼叫 /api/internal/v1/*；
+# 倒置 WAF 迴環模式下因 127.0.0.1:8080 承接來自 SafeLine :10080 的公網回源流量，故使用獨立埠 127.0.0.1:8089
+# 與公網鏈路物理隔離；獨立 TLS 模式下對應 deploy/nginx/backend-api.conf.example 底部的 127.0.0.1:8080 監聽塊）
+server {
+    listen 127.0.0.1:8089;
+    server_name 127.0.0.1 localhost api.example.com;
+    server_tokens off;
+    root /opt/turaidc/backend/public;
+    index index.php;
+
+    allow 127.0.0.1;
+    deny all;
+
+    location = /api/health {
+        try_files $uri /index.php?$query_string;
+    }
+
+    location = /api/ready {
+        try_files $uri /index.php?$query_string;
+    }
+
+    location ^~ /api/internal/v1/ {
+        try_files $uri /index.php?$query_string;
+    }
+
+    location ~ ^/index\.php(/|$) {
+        fastcgi_pass unix:/run/php-fpm/www.sock;
+        fastcgi_split_path_info ^(.+\.php)(/.*)$;
+        include fastcgi_params;
+        fastcgi_param REMOTE_ADDR 127.0.0.1;
+        fastcgi_param HTTP_X_FORWARDED_FOR 127.0.0.1;
+        fastcgi_param HTTP_X_FORWARDED_PROTO https;
+        fastcgi_param HTTP_X_FORWARDED_PORT 443;
+        fastcgi_param HTTPS on;
+        fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
+        fastcgi_param PATH_INFO $fastcgi_path_info;
+        fastcgi_param HTTP_PROXY "";
+        fastcgi_index index.php;
+    }
+
+    location / {
+        return 404;
     }
 }
 ```
@@ -632,10 +689,10 @@ restorecon -Rv /opt/turaidc
 
 ### 7.2 埠標籤註冊（http_port_t）
 
-將內部 Nginx 埠（`8080`、`8081`、`8082`、`8083`）、VNC Relay（`8100`）與本機 SafeLine 迴環埠（`10080~10083`）註冊為 `http_port_t`。注意 CentOS Stream 10 預設將 `8080` 歸類為 `http_cache_port_t`，必須先嚐試 `-m` 修改、失敗後再 `-a` 新增：
+將內部 Nginx 埠（`8080`、`8081`、`8082`、`8083`）、內部控制面埠（`8089`）、VNC Relay（`8100`）與本機 SafeLine 迴環埠（`10080~10083`）註冊為 `http_port_t`。注意 CentOS Stream 10 預設將 `8080` 歸類為 `http_cache_port_t`，必須先嚐試 `-m` 修改、失敗後再 `-a` 新增：
 
 ```bash
-for port in 8080 8081 8082 8083 8100 10080 10081 10082 10083; do
+for port in 8080 8081 8082 8083 8089 8100 10080 10081 10082 10083; do
   semanage port -m -t http_port_t -p tcp "$port" 2>/dev/null || \
     semanage port -a -t http_port_t -p tcp "$port"
 done
@@ -727,9 +784,11 @@ install -d -m 0750 /etc/turaidc
 install -m 0640 -o root -g nginx /opt/turaidc/deploy/systemd/edge.env.example /etc/turaidc/edge.env
 # 编辑 /etc/turaidc/edge.env，至少确认以下两项：
 #   INTERNAL_SUBSYSTEM_SECRET（填入与 backend/.env 一致的 >=32 字节随机密钥）
-#   VNC_RELAY_INTERNAL_API_BASE=http://127.0.0.1:8080
-# （裸机回环拓扑下内部 API Nginx 监听 127.0.0.1:8080；若启用 ops-agent，同步将
-#   OPS_AGENT_HEALTH_URL / OPS_AGENT_READY_URL / OPS_AGENT_FLUSH_IP_BAN_URL 指向 http://127.0.0.1:8080）
+#   VNC_RELAY_INTERNAL_API_BASE=http://127.0.0.1:8089
+# （倒置 WAF 回环模式下，127.0.0.1:8080 承接 SafeLine :10080 回源并显式对 /api/internal 返回 404，
+#   本机 Go 边车统一连接独立内部控制面端口 http://127.0.0.1:8089；独立 TLS 模式下对应
+#   deploy/nginx/backend-api.conf.example 的 http://127.0.0.1:8080。若启用 ops-agent，
+#   同步将 OPS_AGENT_HEALTH_URL / OPS_AGENT_READY_URL / OPS_AGENT_FLUSH_IP_BAN_URL 指向同一内部控制面地址）
 
 # 3) 安装并启动 systemd 单元（默认用户已对齐 CentOS Stream 10 的 nginx:nginx）
 install -m 644 /opt/turaidc/deploy/systemd/turaidc-scheduler-liveness.service /etc/systemd/system/

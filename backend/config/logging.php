@@ -29,6 +29,7 @@ $configuration = [
             'driver' => 'single',
             'path' => storage_path('logs/laravel.log'),
             'level' => env('LOG_LEVEL', $defaultLevel),
+            'locking' => true,
             'replace_placeholders' => true,
         ],
 
@@ -37,6 +38,7 @@ $configuration = [
             'path' => storage_path('logs/laravel.log'),
             'level' => env('LOG_LEVEL', $defaultLevel),
             'days' => (int) env('LOG_DAILY_DAYS', 14),
+            'locking' => true,
             'replace_placeholders' => true,
         ],
 

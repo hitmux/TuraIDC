@@ -49,6 +49,7 @@ use App\Services\Referral\ReferralService;
 use App\Services\User\AccountService;
 use App\Services\ZjmfUpstream\DownstreamOrderIdentity;
 use App\Services\ZjmfUpstream\LocalProxyRenewalService;
+use App\Services\ZjmfUpstream\UpgradeService;
 use App\Support\DatabaseSchema;
 use App\Support\SecretLogData;
 use App\Support\StockReservation;
@@ -3799,6 +3800,11 @@ class PaymentService
             }
 
             if ($invoiceType === 'upgrade') {
+                $upgradeKind = (string) data_get($invoice->config_pricing_snapshot ?? [], 'meta.kind', '');
+                if ($upgradeKind === 'config_upgrade') {
+                    return app(UpgradeService::class)->fulfillPaidConfigUpgradeInvoice($invoice);
+                }
+
                 app(ServiceTrafficPackageService::class)
                     ->processPaidTrafficPackageInvoice($invoice);
 
@@ -4076,6 +4082,8 @@ class PaymentService
                 } elseif ($upgradeKind === 'host_upgrade') {
                     app(ServiceUpgradeService::class)
                         ->processPaidUpgradeOrder($order, fromAutomaticFulfillment: true);
+                } elseif ($upgradeKind === 'config_upgrade') {
+                    app(UpgradeService::class)->fulfillPaidConfigUpgradeInvoice($invoice);
                 } else {
                     app(ServiceTrafficPackageService::class)
                         ->processPaidTrafficPackageOrder($order);
@@ -4507,8 +4515,10 @@ class PaymentService
             return;
         }
 
-        // 幂等闸：该支付单已转入余额过则跳过，防止重复回调/并发轮询把同一笔网关款重复入账。
-        if ((bool) data_get((array) ($lockedPayment->callback_raw ?? []), 'credited_to_balance', false)) {
+        // 幂等闸：该支付单已转入余额或已因未实名标记待人工复核则跳过，防止重复回调/并发轮询把同一笔网关款重复处理。
+        $existingRaw = (array) ($lockedPayment->callback_raw ?? []);
+        if ((bool) data_get($existingRaw, 'credited_to_balance', false)
+            || trim((string) data_get($existingRaw, 'credit_blocked_reason', '')) !== '') {
             return;
         }
 
@@ -4522,6 +4532,61 @@ class PaymentService
         $lockedUser = User::query()
             ->lockForUpdate()
             ->findOrFail((int) $payment->user_id);
+
+        $reasonFlags = match ($reason) {
+            'invoice_already_paid' => ['duplicate_paid' => true],
+            'cancelled_invoice' => ['cancelled_invoice' => true],
+            'payment_window_expired' => ['payment_window_expired' => true],
+            default => ['payable_amount_mismatch' => true],
+        };
+
+        // SEC-025：开启充值实名要求时，未实名用户禁止通过取消/过期账单迟到回调绕过实名认证直接入账现金余额。
+        if (in_array($reason, ['cancelled_invoice', 'payment_window_expired'], true)
+            && $this->rechargeRequiresVerification()
+            && ! $lockedUser->hasCompletedVerification()) {
+            $callbackRaw = array_merge($existingRaw, $raw, $reasonFlags, [
+                'abnormal_invoice_payment' => true,
+                'credited_to_balance' => false,
+                'requires_manual_review' => true,
+                'requires_refund' => true,
+                'credit_blocked_reason' => 'unverified_user_recharge_blocked',
+                'credit_reason' => $reason,
+                'captured_amount' => number_format($amount, 2, '.', ''),
+                'ignored_business_update' => true,
+                'invoice_id' => (int) $invoice->id,
+            ]);
+
+            $payment->forceFill([
+                'trade_no' => $tradeNo,
+                'status' => PaymentStatus::SUCCESS,
+                'callback_raw' => $callbackRaw,
+                'paid_at' => now(),
+                'trace_id' => $traceId !== '' ? $traceId : $payment->trace_id,
+                ...$this->callbackFeeColumns($callbackRaw, $payment),
+            ])->save();
+            $this->syncProjection($payment);
+
+            $invoiceSnapshot = is_array($invoice->config_snapshot ?? null) ? $invoice->config_snapshot : [];
+            $invoice->forceFill([
+                'config_snapshot' => array_merge($invoiceSnapshot, [
+                    'requires_manual_review' => true,
+                    'requires_refund' => true,
+                    'abnormal_payment_review_reason' => 'unverified_user_recharge_blocked',
+                ]),
+            ])->save();
+
+            Log::warning('[异常支付转余额] 未实名用户异常支付已拦截转入现金余额，标记人工复核/退款', [
+                'payment_id' => (int) $payment->id,
+                'payment_no' => (string) $payment->payment_no,
+                'user_id' => (int) $lockedUser->id,
+                'invoice_id' => (int) $invoice->id,
+                'reason' => $reason,
+                'amount' => number_format($amount, 2, '.', ''),
+            ]);
+
+            return;
+        }
+
         $balanceAfter = $this->setUserBalance($lockedUser, $this->getUserBalance($lockedUser) + $amount);
 
         $this->createBalanceLog(
@@ -4536,14 +4601,7 @@ class PaymentService
             ]
         );
 
-        $reasonFlags = match ($reason) {
-            'invoice_already_paid' => ['duplicate_paid' => true],
-            'cancelled_invoice' => ['cancelled_invoice' => true],
-            'payment_window_expired' => ['payment_window_expired' => true],
-            default => ['payable_amount_mismatch' => true],
-        };
-
-        $callbackRaw = array_merge((array) ($payment->callback_raw ?? []), $raw, $reasonFlags, [
+        $callbackRaw = array_merge($existingRaw, $raw, $reasonFlags, [
             'abnormal_invoice_payment' => true,
             'credited_to_balance' => true,
             'credit_reason' => $reason,

@@ -188,7 +188,9 @@ class ProvisioningAndCatalogActionsTest extends TestCase
 
         // 续费后状态枚举流转
         $this->assertSame(ServiceStatusEnum::Active, $action->resolveRenewedStatus(ServiceStatus::EXPIRED));
-        $this->assertSame(ServiceStatusEnum::Active, $action->resolveRenewedStatus(ServiceStatus::SUSPENDED));
+        $this->assertSame(ServiceStatusEnum::Active, $action->resolveRenewedStatus(ServiceStatus::SUSPENDED, Service::SUSPENDED_REASON_EXPIRED));
+        $this->assertSame(ServiceStatusEnum::Suspended, $action->resolveRenewedStatus(ServiceStatus::SUSPENDED, '违规暂停', 'admin'));
+        $this->assertSame(ServiceStatusEnum::Pending, $action->resolveRenewedStatus(ServiceStatus::PENDING));
         $this->assertSame(ServiceStatusEnum::Cancelled, $action->resolveRenewedStatus(ServiceStatus::CANCELLED));
 
         // 锁价快照校验

@@ -12,6 +12,7 @@ use App\Services\Content\ContentArticleService;
 use App\Services\ProductCatalog\SiteCatalogCacheInvalidator;
 use App\Support\BrandThemeTokens;
 use App\Support\ContentPublishedCacheVersion;
+use App\Support\OutboundEndpointPolicy;
 use App\Support\PublicUrl;
 use App\Support\RichHtmlSanitizer;
 use App\Support\Seo\ProductCanonicalPath;
@@ -38,6 +39,9 @@ class SeoRenderService
     private const SHELL_CACHE_KEY = 'seo:www:shell';
 
     private const PAGE_CACHE_PREFIX = 'seo:www:page:';
+
+    /** 远程前端 shell 模板体积硬上限（1MB），防止大响应体 OOM。 */
+    private const MAX_SHELL_BYTES = 1024 * 1024;
 
     public function __construct(
         private readonly SiteHomeService $siteHomeService,
@@ -1196,12 +1200,12 @@ class SeoRenderService
                     // 源码部署：直接读同机前端构建产物
                     $html = @file_get_contents($localPath);
                 } else {
-                    $response = Http::timeout(5)->get($url);
-                    $html = $response->ok() ? $response->body() : '';
+                    $html = $this->fetchRemoteShellTemplate($url);
                 }
 
                 if (! is_string($html) || trim($html) === '') {
-                    report(new \RuntimeException("SeoRenderService: 无法读取前端 shell 模板: {$url}"));
+                    $displayUrl = $localPath !== null ? $url : OutboundEndpointPolicy::maskUrl($url);
+                    report(new \RuntimeException("SeoRenderService: 无法读取前端 shell 模板: {$displayUrl}"));
 
                     return $this->fallbackShell();
                 }
@@ -1209,6 +1213,71 @@ class SeoRenderService
                 return $html;
             }
         );
+    }
+
+    /**
+     * 安全抓取远程前端 shell 模板：强制 OutboundEndpointPolicy（禁私网/禁重定向/固定解析 IP）、
+     * 校验 text/html Content-Type 与 <= 1MB 体积上限。
+     */
+    private function fetchRemoteShellTemplate(string $url): string
+    {
+        $overflowed = false;
+
+        try {
+            $options = OutboundEndpointPolicy::httpOptions($url, httpsOnly: app()->environment('production'));
+            $curlOptions = is_array($options['curl'] ?? null) ? $options['curl'] : [];
+            $curlOptions[CURLOPT_NOPROGRESS] = false;
+            $curlOptions[CURLOPT_PROGRESSFUNCTION] = static function (
+                mixed $resource,
+                int $downloadTotal,
+                int $downloaded,
+            ) use (&$overflowed): int {
+                if ($downloadTotal > self::MAX_SHELL_BYTES || $downloaded > self::MAX_SHELL_BYTES) {
+                    $overflowed = true;
+
+                    return 1;
+                }
+
+                return 0;
+            };
+            $options['curl'] = $curlOptions;
+            $options['allow_redirects'] = false;
+
+            $response = Http::timeout(5)
+                ->connectTimeout(5)
+                ->withoutRedirecting()
+                ->withOptions($options)
+                ->get($url);
+        } catch (\Throwable $exception) {
+            report(new \RuntimeException(
+                'SeoRenderService: 远程前端 shell 模板抓取失败: '.OutboundEndpointPolicy::maskUrl($url),
+                0,
+                $exception
+            ));
+
+            return '';
+        }
+
+        if ($overflowed || ! $response->ok()) {
+            return '';
+        }
+
+        $contentType = strtolower(trim(explode(';', (string) $response->header('Content-Type'))[0]));
+        if ($contentType !== 'text/html') {
+            return '';
+        }
+
+        $contentLength = (int) $response->header('Content-Length');
+        if ($contentLength > self::MAX_SHELL_BYTES) {
+            return '';
+        }
+
+        $body = $response->body();
+        if (strlen($body) > self::MAX_SHELL_BYTES) {
+            return '';
+        }
+
+        return $body;
     }
 
     /**

@@ -21,16 +21,19 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
+import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, Iterator
 
 
 SCRIPT_PATH = Path(__file__).resolve()
@@ -243,21 +246,58 @@ def load_db_config(env_file: Path, target_db: str) -> DbConfig:
     )
 
 
-def mysql_env(config: DbConfig) -> dict[str, str]:
+def escape_cnf_value(value: str) -> str:
+    if "\n" in value or "\r" in value:
+        fail("数据库凭据包含非法换行控制字符，拒绝写入临时凭据文件")
+    return value.replace("\\", "\\\\").replace('"', '\\"')
+
+
+@contextlib.contextmanager
+def mysql_defaults_extra_file(password: str) -> Iterator[Path | None]:
+    """使用 0600 临时 defaults-extra-file 传递 MySQL 密码，避免通过 MYSQL_PWD 环境变量暴露。"""
+    if not password:
+        yield None
+        return
+
+    escaped_password = escape_cnf_value(password)
+    fd, raw_path = tempfile.mkstemp(prefix="turaidc-mysql-", suffix=".cnf")
+    tmp_path = Path(raw_path)
+    try:
+        if hasattr(os, "fchmod"):
+            os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(f'[client]\npassword="{escaped_password}"\n')
+        yield tmp_path
+    finally:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def mysql_env() -> dict[str, str]:
     env = os.environ.copy()
-    if config.password:
-        env["MYSQL_PWD"] = config.password
+    env.pop("MYSQL_PWD", None)
     return env
 
 
-def mysql_args(config: DbConfig, database: str | None = None) -> list[str]:
-    args = [
-        MYSQL_COMMAND,
-        "--default-character-set=utf8mb4",
-        "--connect-timeout=5",
-        "-u",
-        config.username,
-    ]
+def mysql_args(
+    config: DbConfig,
+    database: str | None = None,
+    *,
+    defaults_extra_file: Path | None = None,
+) -> list[str]:
+    args = [MYSQL_COMMAND]
+    if defaults_extra_file is not None:
+        args.append(f"--defaults-extra-file={defaults_extra_file}")
+    args.extend(
+        [
+            "--default-character-set=utf8mb4",
+            "--connect-timeout=5",
+            "-u",
+            config.username,
+        ]
+    )
     if config.socket:
         args.append(f"--socket={config.socket}")
     else:
@@ -269,8 +309,13 @@ def mysql_args(config: DbConfig, database: str | None = None) -> list[str]:
     return args
 
 
-def mysql_query_args(config: DbConfig, database: str | None = None) -> list[str]:
-    return mysql_args(config, database) + [
+def mysql_query_args(
+    config: DbConfig,
+    database: str | None = None,
+    *,
+    defaults_extra_file: Path | None = None,
+) -> list[str]:
+    return mysql_args(config, database, defaults_extra_file=defaults_extra_file) + [
         "--batch",
         "--raw",
         "--skip-column-names",
@@ -318,19 +363,21 @@ def run_command(
 
 
 def run_sql(config: DbConfig, sql: str, database: str | None = None) -> None:
-    run_command(
-        mysql_args(config, database) + ["-e", sql],
-        env=mysql_env(config),
-        capture=True,
-    )
+    with mysql_defaults_extra_file(config.password) as defaults_file:
+        run_command(
+            mysql_args(config, database, defaults_extra_file=defaults_file) + ["-e", sql],
+            env=mysql_env(),
+            capture=True,
+        )
 
 
 def query_rows(config: DbConfig, sql: str, database: str | None = None) -> list[list[str]]:
-    completed = run_command(
-        mysql_query_args(config, database) + ["-e", sql],
-        env=mysql_env(config),
-        capture=True,
-    )
+    with mysql_defaults_extra_file(config.password) as defaults_file:
+        completed = run_command(
+            mysql_query_args(config, database, defaults_extra_file=defaults_file) + ["-e", sql],
+            env=mysql_env(),
+            capture=True,
+        )
     output = completed.stdout or ""
     rows: list[list[str]] = []
     for line in output.splitlines():
@@ -1161,85 +1208,86 @@ def stream_direct_data_to_target(
     product_group_levels: dict[int, int],
     target_columns: dict[str, dict[str, ColumnInfo]],
 ) -> dict[str, int]:
-    process = subprocess.Popen(
-        mysql_args(config, target_db),
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        env=mysql_env(config),
-    )
-    assert process.stdin is not None
-
     counts = {
         plan.table: 0
         for source_plans in plans.values()
         for plan in source_plans
     }
-    try:
-        process.stdin.write("SET FOREIGN_KEY_CHECKS=0; START TRANSACTION;\n")
-        for table in tables:
-            if table not in PRESERVE_TABLES:
-                if table == "settings":
-                    process.stdin.write(
-                        f"DELETE FROM {quote_identifier(table)} WHERE {FILTER_CODEX_SETTINGS_SQL};\n"
-                    )
-                else:
-                    process.stdin.write(f"DELETE FROM {quote_identifier(table)};\n")
+    with mysql_defaults_extra_file(config.password) as defaults_file:
+        process = subprocess.Popen(
+            mysql_args(config, target_db, defaults_extra_file=defaults_file),
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=mysql_env(),
+        )
+        assert process.stdin is not None
 
-        with dump_path.open("r", encoding="utf-8", errors="replace") as dump_file:
-            for line in dump_file:
-                parsed = parse_insert_table(line)
-                if parsed is None:
-                    continue
-
-                table, values_start = parsed
-                source_plans = plans.get(table)
-                if source_plans is None:
-                    continue
-
-                for plan in source_plans:
-                    first_value = True
-                    insert_prefix = (
-                        f"INSERT INTO {quote_identifier(plan.table)} ("
-                        + ", ".join(quote_identifier(column) for column in plan.target_columns)
-                        + ") VALUES "
-                    )
-                    for tuple_sql in iter_insert_tuple_values(line, values_start):
-                        if not should_import_direct_tuple(plan, tuple_sql):
-                            continue
-
-                        transformed = transform_direct_tuple(
-                            plan,
-                            tuple_sql,
-                            len(dump_schema[table]),
-                            product_group_levels,
+        try:
+            process.stdin.write("SET FOREIGN_KEY_CHECKS=0; START TRANSACTION;\n")
+            for table in tables:
+                if table not in PRESERVE_TABLES:
+                    if table == "settings":
+                        process.stdin.write(
+                            f"DELETE FROM {quote_identifier(table)} WHERE {FILTER_CODEX_SETTINGS_SQL};\n"
                         )
-                        if first_value:
-                            process.stdin.write(insert_prefix)
-                            first_value = False
-                        else:
-                            process.stdin.write(",")
-                        process.stdin.write("(" + ", ".join(transformed) + ")")
-                        counts[plan.table] += 1
+                    else:
+                        process.stdin.write(f"DELETE FROM {quote_identifier(table)};\n")
 
-                    if not first_value:
-                        process.stdin.write(";\n")
+            with dump_path.open("r", encoding="utf-8", errors="replace") as dump_file:
+                for line in dump_file:
+                    parsed = parse_insert_table(line)
+                    if parsed is None:
+                        continue
 
-        hierarchy_sql = build_product_hierarchy_backfill_sql(target_columns)
-        if hierarchy_sql:
-            process.stdin.write(hierarchy_sql + "\n")
-        process.stdin.write("COMMIT; SET FOREIGN_KEY_CHECKS=1;\n")
-        process.stdin.close()
-        stdout = process.stdout.read() if process.stdout is not None else ""
-        stderr = process.stderr.read() if process.stderr is not None else ""
-        returncode = process.wait()
-    except (BrokenPipeError, OSError):
-        stdout = process.stdout.read() if process.stdout is not None else ""
-        stderr = process.stderr.read() if process.stderr is not None else ""
-        returncode = process.wait()
+                    table, values_start = parsed
+                    source_plans = plans.get(table)
+                    if source_plans is None:
+                        continue
+
+                    for plan in source_plans:
+                        first_value = True
+                        insert_prefix = (
+                            f"INSERT INTO {quote_identifier(plan.table)} ("
+                            + ", ".join(quote_identifier(column) for column in plan.target_columns)
+                            + ") VALUES "
+                        )
+                        for tuple_sql in iter_insert_tuple_values(line, values_start):
+                            if not should_import_direct_tuple(plan, tuple_sql):
+                                continue
+
+                            transformed = transform_direct_tuple(
+                                plan,
+                                tuple_sql,
+                                len(dump_schema[table]),
+                                product_group_levels,
+                            )
+                            if first_value:
+                                process.stdin.write(insert_prefix)
+                                first_value = False
+                            else:
+                                process.stdin.write(",")
+                            process.stdin.write("(" + ", ".join(transformed) + ")")
+                            counts[plan.table] += 1
+
+                        if not first_value:
+                            process.stdin.write(";\n")
+
+            hierarchy_sql = build_product_hierarchy_backfill_sql(target_columns)
+            if hierarchy_sql:
+                process.stdin.write(hierarchy_sql + "\n")
+            process.stdin.write("COMMIT; SET FOREIGN_KEY_CHECKS=1;\n")
+            process.stdin.close()
+            stdout = process.stdout.read() if process.stdout is not None else ""
+            stderr = process.stderr.read() if process.stderr is not None else ""
+            returncode = process.wait()
+        except (BrokenPipeError, OSError):
+            stdout = process.stdout.read() if process.stdout is not None else ""
+            stderr = process.stderr.read() if process.stderr is not None else ""
+            returncode = process.wait()
 
     if returncode != 0:
         detail = (stderr or stdout or f"退出码 {returncode}").strip()
@@ -1416,12 +1464,13 @@ def create_staging_database(config: DbConfig, staging_db: str) -> None:
 
 def import_dump_to_staging(config: DbConfig, staging_db: str, dump_path: Path) -> None:
     log(f"导入旧 SQL 到临时库：{staging_db}")
-    run_command(
-        mysql_args(config, staging_db),
-        env=mysql_env(config),
-        stdin_path=dump_path,
-        capture=True,
-    )
+    with mysql_defaults_extra_file(config.password) as defaults_file:
+        run_command(
+            mysql_args(config, staging_db, defaults_extra_file=defaults_file),
+            env=mysql_env(),
+            stdin_path=dump_path,
+            capture=True,
+        )
 
 
 def rewrite_dump_line_for_prefix(line: str, table_names: set[str], prefix: str) -> str:
@@ -1507,30 +1556,31 @@ def import_dump_to_prefixed_staging(
     table_names = set(dump_schema.keys())
     log(f"导入旧 SQL 到同库临时表：{prefix}*")
 
-    process = subprocess.Popen(
-        mysql_args(config, target_db),
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        env=mysql_env(config),
-    )
-    assert process.stdin is not None
+    with mysql_defaults_extra_file(config.password) as defaults_file:
+        process = subprocess.Popen(
+            mysql_args(config, target_db, defaults_extra_file=defaults_file),
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=mysql_env(),
+        )
+        assert process.stdin is not None
 
-    try:
-        with dump_path.open("r", encoding="utf-8", errors="replace") as dump_file:
-            for line in rewrite_dump_lines_for_prefix(dump_file, table_names, prefix):
-                process.stdin.write(line)
-        process.stdin.close()
-        stdout = process.stdout.read() if process.stdout is not None else ""
-        stderr = process.stderr.read() if process.stderr is not None else ""
-        returncode = process.wait()
-    except (BrokenPipeError, OSError):
-        stdout = process.stdout.read() if process.stdout is not None else ""
-        stderr = process.stderr.read() if process.stderr is not None else ""
-        returncode = process.wait()
+        try:
+            with dump_path.open("r", encoding="utf-8", errors="replace") as dump_file:
+                for line in rewrite_dump_lines_for_prefix(dump_file, table_names, prefix):
+                    process.stdin.write(line)
+            process.stdin.close()
+            stdout = process.stdout.read() if process.stdout is not None else ""
+            stderr = process.stderr.read() if process.stderr is not None else ""
+            returncode = process.wait()
+        except (BrokenPipeError, OSError):
+            stdout = process.stdout.read() if process.stdout is not None else ""
+            stderr = process.stderr.read() if process.stderr is not None else ""
+            returncode = process.wait()
 
     if returncode != 0:
         detail = (stderr or stdout or f"退出码 {returncode}").strip()
@@ -2040,6 +2090,8 @@ def run_migration(
 
 
 def main() -> int:
+    if hasattr(signal, "SIGTERM"):
+        signal.signal(signal.SIGTERM, lambda _signum, _frame: (_ for _ in ()).throw(SystemExit(143)))
     args = parse_args()
     dump_path = Path(args.dump).expanduser().resolve()
     env_file = Path(args.env).expanduser().resolve()

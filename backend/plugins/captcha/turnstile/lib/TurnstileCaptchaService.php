@@ -235,7 +235,8 @@ class TurnstileCaptchaService
             return $this->failure($action, '行为验证参数不完整');
         }
 
-        $clientIp = $this->stringFrom($payload, ['_client_ip', 'client_ip', 'ip']);
+        // 仅信任服务端注入的 _client_ip，禁止回退读取客户端可伪造的 client_ip / ip 字段
+        $clientIp = $this->stringFrom($payload, ['_client_ip']);
         $scene = $this->stringFrom($payload, ['_scene']);
         $purpose = $this->stringFrom($payload, ['_purpose']);
         $useRegisterWidget = $this->shouldUseRegisterWidget($config, $scene, $purpose);
@@ -307,6 +308,29 @@ class TurnstileCaptchaService
             if ($expectedAction !== '' && $returnedAction !== $expectedAction) {
                 Log::info('[captcha:turnstile] siteverify action mismatch', [
                     'expected_action' => $expectedAction,
+                    'returned_action' => $returnedAction,
+                ]);
+
+                return $this->failure($action, '行为验证场景不匹配，请重新验证', [
+                    'verified' => false,
+                    'error_codes' => ['action-mismatch'],
+                ]);
+            }
+
+            // 防止将任意其他场景签发的 Turnstile token 跨场景重放（如 client_console/admin_console 或 client_register -> admin_login）；
+            // 注册页内联组件（action=client_register）同时承载注册与注册发码（email_code/phone_code + _purpose=register），按同口径放行。
+            $allowedActions = [$scene];
+            if ($purpose === 'register' && in_array($scene, ['email_code', 'phone_code'], true)) {
+                $allowedActions[] = 'client_register';
+            }
+
+            if ($expectedAction === ''
+                && $scene !== ''
+                && $returnedAction !== ''
+                && ! in_array($returnedAction, $allowedActions, true)) {
+                Log::info('[captcha:turnstile] siteverify token replayed on different scene', [
+                    'scene' => $scene,
+                    'purpose' => $purpose,
                     'returned_action' => $returnedAction,
                 ]);
 
@@ -610,9 +634,11 @@ class TurnstileCaptchaService
         var effectiveAppearance = typeof options.appearance === 'string' && options.appearance
             ? options.appearance
             : (isRegisterInteractive ? 'always' : APPEARANCE);
+        var rawScene = typeof options.scene === 'string' ? options.scene.trim() : '';
+        var safeSceneAction = /^[A-Za-z0-9_-]{1,32}$/.test(rawScene) ? rawScene : '';
         var effectiveAction = typeof options.action === 'string' && options.action
             ? options.action
-            : (isRegisterInteractive ? 'client_register' : '');
+            : (isRegisterInteractive ? 'client_register' : safeSceneAction);
 
         // 前端可能沿用 GeeTest 的 captchaId 字段传入站点密钥，优先使用注册专用密钥（如已配置）或传入值
         var siteKey = String(

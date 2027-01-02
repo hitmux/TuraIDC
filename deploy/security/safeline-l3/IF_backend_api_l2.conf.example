@@ -96,6 +96,20 @@ server {
         return 404;
     }
 
+    # 显式封堵内部子系统控制面与直访 index.php（仅限本机 127.0.0.1 直连 L4 独立内部控制面端口）
+    location = /api/internal {
+        return 404;
+    }
+    location ^~ /api/internal/ {
+        return 404;
+    }
+    location = /index.php {
+        return 404;
+    }
+    location ^~ /index.php/ {
+        return 404;
+    }
+
     # VNC WebSocket 透传：对齐 3600s 超时并禁用缓冲，握手阶段保持 t1k 基础检测
     location ^~ /ws/vnc {
         proxy_pass http://backend_turaidc_api_l2;

@@ -54,6 +54,7 @@ LUA;
             'verify_bound_email' => 'verify_bound_email',
             'change_email', 'bind_email' => 'change_email',
             'verify_bound_phone', 'verify_phone' => 'verify_bound_phone',
+            'passkey_step_up' => 'passkey_step_up',
             'change_phone', 'phone_change', 'update_phone' => 'change_phone',
             'bind_phone', 'new_phone' => 'bind_phone',
             'alipay_account' => 'alipay_account',
@@ -138,7 +139,15 @@ LUA;
     public function invalidateLoginCodes(int $userId, string $email, string $phone): void
     {
         $cache = Cache::store('redis_volatile');
-        $purposes = ['login', 'reset_password', 'two_factor_recovery', 'default'];
+        $purposes = [
+            'login',
+            'reset_password',
+            'two_factor_recovery',
+            'passkey_step_up',
+            'verify_bound_email',
+            'verify_bound_phone',
+            'default',
+        ];
 
         foreach (['guest', $userId] as $scope) {
             foreach ($purposes as $purpose) {

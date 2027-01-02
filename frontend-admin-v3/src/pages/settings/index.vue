@@ -1698,11 +1698,52 @@ const configs: Record<Exclude<SettingsTab, 'site_hero'>, SettingsConfig> = {
 
 const userStore = useUserStore();
 const isSuperAdmin = computed(() => (userStore.userInfo?.permissions || []).includes(AdminPermissions.ALL));
+
+const GROUP_READ_PERMISSION: Record<string, string> = {
+  finance: AdminPermissions.INVOICE_MANAGE,
+  security: AdminPermissions.ALL,
+  home_hero: AdminPermissions.SITE_VIEW,
+  traffic_package: AdminPermissions.PRODUCT_LIST,
+  traffic_package_catalog: AdminPermissions.PRODUCT_LIST,
+  product: AdminPermissions.PRODUCT_LIST,
+  product_display: AdminPermissions.PRODUCT_LIST,
+  content: AdminPermissions.CONTENT_LIST,
+};
+
+const GROUP_WRITE_PERMISSION: Record<string, string> = {
+  finance: AdminPermissions.INVOICE_MANAGE,
+  security: AdminPermissions.ALL,
+  home_hero: AdminPermissions.SITE_MANAGE,
+  traffic_package: AdminPermissions.PRODUCT_MANAGE,
+  traffic_package_catalog: AdminPermissions.PRODUCT_MANAGE,
+  product: AdminPermissions.PRODUCT_MANAGE,
+  product_display: AdminPermissions.PRODUCT_MANAGE,
+  content: AdminPermissions.CONTENT_MANAGE,
+};
+
+function canViewSettingsGroup(group: string): boolean {
+  const required = GROUP_READ_PERMISSION[group] || AdminPermissions.SETTINGS_VIEW;
+  return required === AdminPermissions.ALL ? isSuperAdmin.value : hasAdminPermission(required);
+}
+
+function canManageSettingsGroup(group: string): boolean {
+  const required = GROUP_WRITE_PERMISSION[group] || AdminPermissions.SETTINGS_MANAGE;
+  return required === AdminPermissions.ALL ? isSuperAdmin.value : hasAdminPermission(required);
+}
+
 const pageConfig = computed<SettingsConfig | null>(() =>
   activeTab.value === 'site_hero' ? null : configs[activeTab.value],
 );
 const sections = computed(() =>
-  (pageConfig.value?.sections || []).filter((section) => section.key !== 'analytics' || isSuperAdmin.value),
+  (pageConfig.value?.sections || [])
+    .filter((section) => section.key !== 'analytics' || isSuperAdmin.value)
+    .map((section) => ({
+      ...section,
+      fields: section.fields.filter((field) =>
+        canViewSettingsGroup(field.group || pageConfig.value?.group || 'system'),
+      ),
+    }))
+    .filter((section) => section.fields.length > 0),
 );
 const allFields = computed(() => sections.value.flatMap((section) => section.fields));
 const activeGroups = computed(() =>
@@ -1739,11 +1780,12 @@ function resolveInitialTab(): SettingsTab {
 }
 
 const activeTab = ref<SettingsTab>(resolveInitialTab());
-const canManageSettings = computed(() => hasAdminPermission(AdminPermissions.SETTINGS_MANAGE));
 const canManageSite = computed(() => hasAdminPermission(AdminPermissions.SITE_MANAGE));
 const canRevealSettingsSecret = computed(() => hasAdminPermission(AdminPermissions.SETTINGS_SECRET_REVEAL));
 const canManageCurrentTab = computed(() =>
-  activeTab.value === 'site_hero' ? canManageSite.value : canManageSettings.value,
+  activeTab.value === 'site_hero'
+    ? canManageSite.value
+    : activeGroups.value.some((group) => canManageSettingsGroup(group)),
 );
 
 function refreshCurrentTab() {
@@ -1812,15 +1854,19 @@ async function loadSettings() {
 }
 
 async function saveSettings() {
-  if (!canManageSettings.value) {
+  if (!canManageCurrentTab.value) {
     MessagePlugin.warning(t('settings.index.noConfigPermission'));
     return;
   }
 
   if (!validateSettings()) return;
+  const payload = buildSettingsPayload();
+  if (Object.keys(payload).length === 0) {
+    MessagePlugin.warning(t('settings.index.noConfigPermission'));
+    return;
+  }
   settingsSaving.value = true;
   try {
-    const payload = buildSettingsPayload();
     await Promise.all(Object.entries(payload).map(([group, settings]) => adminApi.settings.save({ group, settings })));
     Object.entries(payload).forEach(([group, settings]) => {
       settingsGroupCache[group] = { ...(settingsGroupCache[group] || {}), ...settings };
@@ -1868,6 +1914,9 @@ function validateSettings() {
 function buildSettingsPayload() {
   return allFields.value.reduce<Record<string, Record<string, FieldValue>>>((payload, field) => {
     const group = field.group || pageConfig.value?.group || 'system';
+    if (!canManageSettingsGroup(group)) {
+      return payload;
+    }
     let value = form[field.key];
     if (field.type === 'switch') value = value ? 1 : 0;
     if (

@@ -49,15 +49,7 @@ final class TicketUpstreamCallbackService
         throw_if($upstreamTicketId === '', new BusinessException('上游工单号不能为空', 42200));
         throw_if($content === '' && ! $hasAttachments, new BusinessException('上游回复内容或图片至少填写一项', 42200));
 
-        $binding = TicketUpstreamBinding::query()
-            ->with('ticket.service')
-            ->where('provider_key', ProviderKey::ZJMF_FINANCE_API)
-            ->where('upstream_ticket_id', $upstreamTicketId)
-            ->first();
-        throw_if($binding === null, new BusinessException('未找到对应的本地工单', 40400));
-        if ($zjmf) {
-            throw_if((int) ($payload['id'] ?? 0) !== (int) ($binding->ticket->service_id ?? 0), new BusinessException('回调服务与工单不匹配', 40300));
-        }
+        $binding = $this->resolveScopedBinding($payload, $upstreamTicketId, $zjmf);
         $this->verifySignature($payload, $binding, $zjmf, $v2);
         $supplierEnabled = DB::table('suppliers')->where('id', $binding->supplier_id)->where('status', 1)->exists()
             && DB::table('supplier_plugin_bindings')
@@ -215,6 +207,85 @@ final class TicketUpstreamCallbackService
         }
 
         return ['accepted' => true, 'duplicate' => $duplicate, 'reply_id' => $replyId];
+    }
+
+    /**
+     * 按上游工单号与服务/供应商维度联合定位本地绑定，防止多供应商相同 upstream_ticket_id 串单或 DoS。
+     *
+     * @param  array<string, mixed>  $payload
+     */
+    private function resolveScopedBinding(array $payload, string $upstreamTicketId, bool $zjmf): TicketUpstreamBinding
+    {
+        $baseQuery = TicketUpstreamBinding::query()
+            ->with('ticket.service')
+            ->where('provider_key', ProviderKey::ZJMF_FINANCE_API)
+            ->where('upstream_ticket_id', $upstreamTicketId);
+
+        if ($zjmf) {
+            $serviceId = (int) ($payload['id'] ?? 0);
+            $candidates = (clone $baseQuery)
+                ->whereHas('ticket', static function ($query) use ($serviceId): void {
+                    $query->where('service_id', $serviceId);
+                })
+                ->limit(2)
+                ->get();
+
+            if ($candidates->isEmpty()) {
+                $existsForOtherService = (clone $baseQuery)->exists();
+                throw new BusinessException(
+                    $existsForOtherService ? '回调服务与工单不匹配' : '未找到对应的本地工单',
+                    $existsForOtherService ? 40300 : 40400
+                );
+            }
+
+            if ($candidates->count() > 1) {
+                throw new BusinessException('上游工单号存在多条绑定，无法唯一确定工单', 40900);
+            }
+
+            /** @var TicketUpstreamBinding $binding */
+            $binding = $candidates->first();
+            throw_if($serviceId !== (int) ($binding->ticket->service_id ?? 0), new BusinessException('回调服务与工单不匹配', 40300));
+
+            return $binding;
+        }
+
+        $supplierId = (int) ($payload['supplier_id'] ?? 0);
+        $serviceId = (int) ($payload['service_id'] ?? $payload['id'] ?? 0);
+        $scopedQuery = clone $baseQuery;
+
+        if ($supplierId > 0) {
+            $scopedQuery->where('supplier_id', $supplierId);
+        }
+        if ($serviceId > 0) {
+            $scopedQuery->whereHas('ticket', static function ($query) use ($serviceId): void {
+                $query->where('service_id', $serviceId);
+            });
+        }
+
+        $candidates = $scopedQuery->limit(2)->get();
+
+        if ($candidates->isEmpty()) {
+            $existsForOtherScope = ($supplierId > 0 || $serviceId > 0) && (clone $baseQuery)->exists();
+            throw new BusinessException(
+                $existsForOtherScope ? '回调供应商或服务与工单不匹配' : '未找到对应的本地工单',
+                $existsForOtherScope ? 40300 : 40400
+            );
+        }
+
+        if ($candidates->count() > 1) {
+            throw new BusinessException('上游工单号命中多个供应商绑定，请携带 supplier_id 或 service_id', 40900);
+        }
+
+        /** @var TicketUpstreamBinding $binding */
+        $binding = $candidates->first();
+        if ($supplierId > 0) {
+            throw_if((int) $binding->supplier_id !== $supplierId, new BusinessException('回调供应商与工单不匹配', 40300));
+        }
+        if ($serviceId > 0) {
+            throw_if((int) ($binding->ticket->service_id ?? 0) !== $serviceId, new BusinessException('回调服务与工单不匹配', 40300));
+        }
+
+        return $binding;
     }
 
     private function assertMatchingReply(TicketReply $reply, string $content, string $senderName, array $rawAttachments): void

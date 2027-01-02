@@ -3,6 +3,8 @@ import {
   deriveInitials,
   persistSplashBranding,
   readSplashBranding,
+  sanitizeBrandAssetUrl,
+  sanitizeHttpUrl,
   syncDocumentTitle,
   updateFavicon,
 } from '@turaidc/shared/runtime';
@@ -31,10 +33,15 @@ function normalizeBrandAsset(raw: unknown, fallback: string) {
     return fallback;
   }
 
+  // 先在替换反斜杠前拦截协议相对与反斜杠变体（//、/\、\/、\\）
+  if (/^[/\\]{2}/.test(value)) {
+    return fallback;
+  }
+
   const normalized = value.replace(/\\/g, '/');
 
-  if (normalized.startsWith('data:')) {
-    return normalized;
+  if (/^data:/i.test(normalized)) {
+    return sanitizeBrandAssetUrl(normalized) || fallback;
   }
 
   if (
@@ -51,16 +58,21 @@ function normalizeBrandAsset(raw: unknown, fallback: string) {
     return DEFAULT_FAVICON;
   }
 
-  if (/^https?:\/\//i.test(normalized) || normalized.startsWith('//')) {
-    return normalized;
+  if (/^https?:\/\//i.test(normalized)) {
+    return sanitizeHttpUrl(normalized) || fallback;
+  }
+
+  if (/^[a-z][a-z\d+\-.]*:/i.test(normalized)) {
+    return fallback;
   }
 
   const managedAssetUrl = resolveApiManagedAssetUrl(normalized, import.meta.env.VITE_API_BASE_URL);
   if (managedAssetUrl) {
-    return managedAssetUrl;
+    return sanitizeBrandAssetUrl(managedAssetUrl) || fallback;
   }
 
-  return normalized.startsWith('/') ? normalized : `/${normalized.replace(/^\/+/, '')}`;
+  const relativePath = normalized.startsWith('/') ? normalized : `/${normalized.replace(/^\/+/, '')}`;
+  return sanitizeBrandAssetUrl(relativePath) || fallback;
 }
 
 function pick(raw: Record<string, unknown> | undefined, keys: string[], fallback: string) {
@@ -123,14 +135,11 @@ export const useSiteBrandingStore = defineStore('site-branding', () => {
   const PUBLIC_SECURITY_FILING_URL = 'https://www.beian.gov.cn/';
   const VALUE_ADDED_LICENSE_URL = 'https://tsm.miit.gov.cn/dxxzsp/xkz/xkzgl/resource/qiyesearch.jsp';
 
-  function isHttpUrl(value: string): boolean {
-    return /^https?:\/\//i.test(String(value || '').trim());
-  }
-
-  const icpFilingLink = computed(() => (isHttpUrl(icpRecordUrl.value) ? icpRecordUrl.value.trim() : ICP_FILING_URL));
+  const icpFilingLink = computed(() => sanitizeHttpUrl(icpRecordUrl.value) || ICP_FILING_URL);
 
   const publicSecurityFilingLink = computed(() => {
-    if (isHttpUrl(publicSecurityRecordUrl.value)) return publicSecurityRecordUrl.value.trim();
+    const customUrl = sanitizeHttpUrl(publicSecurityRecordUrl.value);
+    if (customUrl) return customUrl;
     const code = (String(publicSecurityRecord.value || '').match(/\d{6,}/) || [])[0] || '';
     return code
       ? `${PUBLIC_SECURITY_FILING_URL}portal/registerSystemInfo?recordcode=${code}`
@@ -138,7 +147,8 @@ export const useSiteBrandingStore = defineStore('site-branding', () => {
   });
 
   const valueAddedLicenseLink = computed(() => {
-    if (isHttpUrl(valueAddedLicenseUrl.value)) return valueAddedLicenseUrl.value.trim();
+    const customUrl = sanitizeHttpUrl(valueAddedLicenseUrl.value);
+    if (customUrl) return customUrl;
     const license = String(valueAddedLicense.value || '').trim();
     const base = `${VALUE_ADDED_LICENSE_URL}?type=xuke`;
     return license ? `${base}&num=${encodeURIComponent(license)}` : base;
@@ -193,7 +203,9 @@ export const useSiteBrandingStore = defineStore('site-branding', () => {
       ['support_group_qr', 'supportGroupQr'],
       supportGroupQr.value || DEFAULT_SUPPORT_CONTACTS.groupQr,
     );
-    supportGroupLink.value = pick(data, ['support_group_link', 'supportGroupLink'], supportGroupLink.value || '');
+    supportGroupLink.value = sanitizeHttpUrl(
+      pick(data, ['support_group_link', 'supportGroupLink'], supportGroupLink.value || ''),
+    );
     termsUrl.value = pick(data, ['terms_url'], termsUrl.value || '');
     privacyUrl.value = pick(data, ['privacy_url'], privacyUrl.value || '');
     refundPolicyUrl.value = pick(

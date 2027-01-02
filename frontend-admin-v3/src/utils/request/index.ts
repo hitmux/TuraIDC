@@ -1,6 +1,11 @@
 // axios配置  可自行根据项目进行更改，只需更改该文件即可，其他文件可以不动
 import { installDemoTransport } from '@turaidc/shared/demo';
-import { attachSafeRequestDedupe, buildSafeRequestKey, isSafeRequest } from '@turaidc/shared/runtime';
+import {
+  assertSameApiOrigin,
+  attachSafeRequestDedupe,
+  buildSafeRequestKey,
+  isSafeRequest,
+} from '@turaidc/shared/runtime';
 import type { AxiosInstance } from 'axios';
 import { isString, merge } from 'lodash-es';
 
@@ -128,6 +133,8 @@ const transform: AxiosTransform = {
   beforeRequestHook: (config, options) => {
     const { apiUrl, isJoinPrefix, urlPrefix, joinParamsToUrl, formatDate, joinTime = false } = options;
 
+    assertSameApiOrigin(config, host);
+
     // 添加接口前缀
     if (isJoinPrefix && urlPrefix && isString(urlPrefix)) {
       config.url = `${urlPrefix}${config.url}`;
@@ -181,6 +188,9 @@ const transform: AxiosTransform = {
 
   // 请求拦截器处理
   requestInterceptors: async (config, _options, instance) => {
+    // 在注入任何会话/CSRF 凭据前校验请求目标与 API 基址同源
+    assertSameApiOrigin(config, host);
+
     // 请求之前处理config
     const headers = { ...((config as Recordable).headers || {}) };
     const method = String(config.method || 'GET');
@@ -262,6 +272,8 @@ function createAxios(opt?: Partial<CreateAxiosOptions>) {
         authenticationScheme: '',
         // 超时
         timeout: 10 * 1000,
+        // 禁止绝对地址覆盖 baseURL，配合拦截器同源校验防止凭据/CSRF 外泄
+        allowAbsoluteUrls: false,
         // 携带Cookie
         withCredentials: true,
         // 头信息

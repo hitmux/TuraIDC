@@ -1,5 +1,6 @@
 import { installDemoTransport } from '@turaidc/shared/demo';
 import {
+  assertSameApiOrigin,
   attachSafeRequestDedupe,
   buildSafeRequestKey,
   createRequestId,
@@ -210,6 +211,7 @@ export { apiBaseUrl };
 
 const httpClient = axios.create({
   baseURL: apiBaseUrl,
+  allowAbsoluteUrls: false,
   timeout: DEFAULT_TIMEOUT,
   withCredentials: true,
   headers: {
@@ -229,6 +231,9 @@ if (import.meta.env.VITE_DEMO_MODE === 'true') {
 httpClient.interceptors.request.use(
   async (config) => {
     const runtimeConfig = config as ClientRuntimeRequestConfig;
+    // 在注入任何会话/CSRF 凭据前校验目标地址与 API 基址同源
+    assertSameApiOrigin(runtimeConfig, apiBaseUrl);
+
     const method = String(runtimeConfig.method || 'get').toLowerCase();
     const safeRequest = isSafeRequest(method);
     const writeRequest = isWriteRequest(method);

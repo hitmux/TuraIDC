@@ -182,3 +182,89 @@ func TestCanonicalString_TrailingSlashAlignment(t *testing.T) {
 		t.Fatalf("Verify without trailing slash failed: %v", err)
 	}
 }
+
+func TestSigner_PrecheckRequest(t *testing.T) {
+	t.Parallel()
+
+	base := time.Unix(1735200000, 0).UTC()
+	signer, err := NewSigner("precheck-test-secret", WithClock(func() time.Time { return base }))
+	if err != nil {
+		t.Fatalf("NewSigner: %v", err)
+	}
+
+	if err := signer.PrecheckRequest(nil); err == nil {
+		t.Fatalf("expected error for nil request")
+	}
+
+	// Missing headers -> ErrMissingHeader.
+	reqMissing := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8110/v1/egress/fetch", nil)
+	if err := signer.PrecheckRequest(reqMissing); !errors.Is(err, ErrMissingHeader) {
+		t.Fatalf("PrecheckRequest missing headers = %v, want ErrMissingHeader", err)
+	}
+
+	// Invalid nonce length -> ErrInvalidNonce.
+	reqBadNonce := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8110/v1/egress/fetch", nil)
+	reqBadNonce.Header.Set(HeaderTimestamp, "1735200000")
+	reqBadNonce.Header.Set(HeaderNonce, "short")
+	reqBadNonce.Header.Set(HeaderSignature, strings.Repeat("a", 64))
+	if err := signer.PrecheckRequest(reqBadNonce); !errors.Is(err, ErrInvalidNonce) {
+		t.Fatalf("PrecheckRequest bad nonce = %v, want ErrInvalidNonce", err)
+	}
+
+	// Invalid timestamp format -> ErrInvalidTimestamp.
+	reqBadTS := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8110/v1/egress/fetch", nil)
+	reqBadTS.Header.Set(HeaderTimestamp, "+1735200000")
+	reqBadTS.Header.Set(HeaderNonce, "0123456789abcdef")
+	reqBadTS.Header.Set(HeaderSignature, strings.Repeat("a", 64))
+	if err := signer.PrecheckRequest(reqBadTS); !errors.Is(err, ErrInvalidTimestamp) {
+		t.Fatalf("PrecheckRequest bad timestamp = %v, want ErrInvalidTimestamp", err)
+	}
+
+	// Timestamp outside clock skew -> ErrClockSkew.
+	reqSkew := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8110/v1/egress/fetch", nil)
+	reqSkew.Header.Set(HeaderTimestamp, "1735199900") // -100s
+	reqSkew.Header.Set(HeaderNonce, "0123456789abcdef")
+	reqSkew.Header.Set(HeaderSignature, strings.Repeat("a", 64))
+	if err := signer.PrecheckRequest(reqSkew); !errors.Is(err, ErrClockSkew) {
+		t.Fatalf("PrecheckRequest skewed timestamp = %v, want ErrClockSkew", err)
+	}
+
+	// Non-64-char or non-hex signature -> ErrInvalidSignature.
+	for _, badSig := range []string{"abcd", strings.Repeat("a", 63), strings.Repeat("a", 65), strings.Repeat("z", 64)} {
+		reqBadSig := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8110/v1/egress/fetch", nil)
+		reqBadSig.Header.Set(HeaderTimestamp, "1735200000")
+		reqBadSig.Header.Set(HeaderNonce, "0123456789abcdef")
+		reqBadSig.Header.Set(HeaderSignature, badSig)
+		if err := signer.PrecheckRequest(reqBadSig); !errors.Is(err, ErrInvalidSignature) {
+			t.Fatalf("PrecheckRequest bad signature %q = %v, want ErrInvalidSignature", badSig, err)
+		}
+	}
+
+	// Missing X-TuraIDC-Body-SHA256 -> ErrMissingHeader.
+	reqNoBodyHash := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8110/v1/egress/fetch", nil)
+	reqNoBodyHash.Header.Set(HeaderTimestamp, "1735200030")
+	reqNoBodyHash.Header.Set(HeaderNonce, "0123456789abcdef")
+	reqNoBodyHash.Header.Set(HeaderSignature, strings.Repeat("ab", 32))
+	if err := signer.PrecheckRequest(reqNoBodyHash); !errors.Is(err, ErrMissingHeader) {
+		t.Fatalf("PrecheckRequest missing body hash = %v, want ErrMissingHeader", err)
+	}
+
+	// Forged 64-char hex signature with valid timestamp/nonce/body-hash MUST be rejected at precheck.
+	reqForgedSig := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8110/v1/egress/fetch", nil)
+	reqForgedSig.Header.Set(HeaderTimestamp, "1735200030")
+	reqForgedSig.Header.Set(HeaderNonce, "0123456789abcdef")
+	reqForgedSig.Header.Set(HeaderBodySHA256, strings.Repeat("0", 64))
+	reqForgedSig.Header.Set(HeaderSignature, strings.Repeat("0", 64))
+	if err := signer.PrecheckRequest(reqForgedSig); !errors.Is(err, ErrInvalidSignature) {
+		t.Fatalf("PrecheckRequest forged signature = %v, want ErrInvalidSignature", err)
+	}
+
+	// Genuinely signed request passes PrecheckRequest without needing r.Body to be read.
+	reqOK := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8110/v1/egress/fetch", nil)
+	if err := signer.SignRequest(reqOK, []byte(`{"url":"https://example.com"}`)); err != nil {
+		t.Fatalf("SignRequest: %v", err)
+	}
+	if err := signer.PrecheckRequest(reqOK); err != nil {
+		t.Fatalf("PrecheckRequest valid signed headers failed: %v", err)
+	}
+}

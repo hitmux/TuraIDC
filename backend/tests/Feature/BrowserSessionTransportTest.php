@@ -289,7 +289,13 @@ class BrowserSessionTransportTest extends TestCase
         ])->assertOk()->assertJsonPath('code', 0);
 
         $state = (string) $redirectResp->json('data.state');
-        $callbackResp = $this->send('POST', 'client', '/auth/social/qq/callback', $staleCookies, [], [
+        $callbackCookies = $staleCookies;
+        foreach ($redirectResp->headers->getCookies() as $respCookie) {
+            if ($respCookie->getName() === 'social_state_nonce') {
+                $callbackCookies['social_state_nonce'] = (string) $respCookie->getValue();
+            }
+        }
+        $callbackResp = $this->send('POST', 'client', '/auth/social/qq/callback', $callbackCookies, [], [
             'code' => 'auth-code-1',
             'state' => $state,
         ])->assertOk()

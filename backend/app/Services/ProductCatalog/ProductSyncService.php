@@ -2104,6 +2104,8 @@ class ProductSyncService
     ): array {
         $payload = [];
         $updatedFields = [];
+        $syncedRemoteStock = null;
+        $stockChangedOnlyWhenDiff = false;
 
         if ($syncPricing) {
             $remoteProduct = $catalogProducts[$supplierProductId] ?? null;
@@ -2123,9 +2125,9 @@ class ProductSyncService
                 }
 
                 $remoteStock = $remoteStocks[$supplierProductId] ?? UpstreamStockValue::fromProduct($remoteProduct);
-                if ($remoteStock !== null && $remoteStock !== (int) ($product->stock ?? 0)) {
-                    $payload['stock'] = $remoteStock;
-                    $updatedFields[] = 'stock';
+                if ($remoteStock !== null) {
+                    $syncedRemoteStock = $remoteStock;
+                    $stockChangedOnlyWhenDiff = true;
                 }
 
                 // 跳过下方通用上游改价逻辑，把流程交给配置项/试用同步。
@@ -2154,8 +2156,7 @@ class ProductSyncService
 
             $remoteStock = $remoteStocks[$supplierProductId] ?? null;
             if ($remoteStock !== null) {
-                $payload['stock'] = $remoteStock;
-                $updatedFields[] = 'stock';
+                $syncedRemoteStock = $remoteStock;
             }
 
         }
@@ -2207,7 +2208,7 @@ class ProductSyncService
             }
         }
 
-        if ($payload === []) {
+        if ($payload === [] && $syncedRemoteStock === null) {
             return [
                 'status' => 'skipped',
                 'updated_fields' => [],
@@ -2216,12 +2217,30 @@ class ProductSyncService
         }
 
         try {
-            $this->persistProductWithStructuredSync($product, $payload, [
-                'supplier_id' => (int) $supplier->id,
-                'upstream_product_id' => $supplierProductId,
-            ]);
+            if ($payload !== []) {
+                $this->persistProductWithStructuredSync($product, $payload, [
+                    'supplier_id' => (int) $supplier->id,
+                    'upstream_product_id' => $supplierProductId,
+                ]);
+            }
+
+            if ($syncedRemoteStock !== null) {
+                $beforeStock = (int) ($product->stock ?? 0);
+                $netStock = $this->persistBatchSyncedStock($product, $supplier, $supplierProductId, $syncedRemoteStock);
+                if ($netStock !== null && (! $stockChangedOnlyWhenDiff || $netStock !== $beforeStock)) {
+                    $updatedFields[] = 'stock';
+                }
+            }
         } catch (BusinessException $exception) {
             return $this->buildBatchSyncSkippedItem((int) $product->id, $product, $exception->getMessage());
+        }
+
+        if ($updatedFields === []) {
+            return [
+                'status' => 'skipped',
+                'updated_fields' => [],
+                'reason' => '当前商品无需更新',
+            ];
         }
 
         return [
@@ -2229,6 +2248,43 @@ class ProductSyncService
             'updated_fields' => $updatedFields,
             'reason' => '',
         ];
+    }
+
+    /**
+     * 批量同步商品库存时锁商品行并扣减在途预留（StockReservation::openQuantities），
+     * 与 syncUpstreamProductStocks / persistSyncedStock 保持一致，防止覆盖在途预扣导致超卖。
+     */
+    private function persistBatchSyncedStock(
+        Product $product,
+        Supplier $supplier,
+        int $supplierProductId,
+        int $remoteStock
+    ): ?int {
+        return DB::transaction(function () use ($product, $supplier, $supplierProductId, $remoteStock): ?int {
+            $locked = Product::query()->lockForUpdate()->find((int) $product->id);
+            if (! $locked instanceof Product) {
+                return null;
+            }
+
+            $binding = StockReservation::lockUpstreamBinding($locked);
+            if ($binding instanceof ProductUpstreamBinding) {
+                if ((int) $binding->status !== 1 || ! $this->bindingMatches($binding, (int) $supplier->id, $supplierProductId)) {
+                    return null;
+                }
+
+                return $this->writeSyncedStock($locked, $binding, $remoteStock, 'batch_product_sync');
+            }
+
+            $reserved = StockReservation::openQuantities([(int) $locked->id]);
+            $reservedCount = $reserved[(int) $locked->id] ?? 0;
+            $stock = StockReservation::available($remoteStock, $reservedCount);
+            if ((int) $locked->stock !== $stock) {
+                $locked->forceFill(['stock' => $stock])->saveQuietly();
+            }
+            $this->touchStockSyncedAt($locked);
+
+            return $stock;
+        }, 3);
     }
 
     private function productNeedsUpstreamFinalize(Product $product, bool $syncConfigOptions): bool

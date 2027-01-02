@@ -15,6 +15,7 @@ import { adminApiExceptBrowserSession, mockAdminBrowserSession } from './browser
  */
 
 const TICKET_ID = 9;
+const PLAIN_TICKET_ID = 10;
 
 const RICH_CONTENT = ['<ul>', '<li>出问题的是 9929 线路</li>', '<li>从 21:05 开始丢包</li>', '</ul>'].join('\n');
 
@@ -26,11 +27,37 @@ const TICKET = {
   department: 'support',
   priority: 'normal',
   content: RICH_CONTENT,
+  is_legacy_html: true,
   created_at: '2026-12-19 21:10:00',
   updated_at: '2026-12-19 21:12:00',
   user: { id: 1, display_name: '测试客户' },
   replies: [] as Record<string, unknown>[],
 };
+
+const PLAIN_TICKET = {
+  id: PLAIN_TICKET_ID,
+  user_id: 1,
+  subject: '普通纯文本工单不升级为 HTML',
+  status: 'open',
+  department: 'support',
+  priority: 'normal',
+  content: '<ul><li>普通文本</li></ul><img src=x onerror=alert(1)>',
+  created_at: '2026-12-19 21:10:00',
+  updated_at: '2026-12-19 21:12:00',
+  user: { id: 1, display_name: '测试客户' },
+  replies: [] as Record<string, unknown>[],
+};
+
+const PLAIN_REPLIES = [
+  {
+    id: 901,
+    user_id: 1,
+    is_staff: 0,
+    sender_name: '测试客户',
+    content: '&amp;amp;lt;img src=x onerror=alert(1)&amp;amp;gt; &#60b&#62plain&#60/b&#62',
+    created_at: '2026-12-19 21:13:00',
+  },
+];
 
 async function mockAdminApi(page: Page) {
   await mockAdminBrowserSession(page);
@@ -57,12 +84,18 @@ async function mockAdminApi(page: Page) {
     if (url.pathname.endsWith(`/tickets/${TICKET_ID}/replies`)) {
       return respond({ list: [], total: 0, page: 1, page_size: 100 });
     }
+    if (new RegExp(`/tickets/${PLAIN_TICKET_ID}$`).test(url.pathname)) {
+      return respond({ ticket: PLAIN_TICKET });
+    }
+    if (url.pathname.endsWith(`/tickets/${PLAIN_TICKET_ID}/replies`)) {
+      return respond({ list: PLAIN_REPLIES, total: PLAIN_REPLIES.length, page: 1, page_size: 100 });
+    }
 
     return respond({ list: [], total: 0, page: 1, page_size: 20 });
   });
 }
 
-test('工单富文本正文的清单保留圆点与缩进', async ({ page }, testInfo) => {
+test('显式标记历史 HTML 的工单富文本清单保留圆点与缩进', async ({ page }, testInfo) => {
   test.skip(testInfo.project.name === 'mobile', '工单详情在窄屏是抽屉/折叠形态，这里锁桌面与平板的气泡排版');
 
   await mockAdminApi(page);
@@ -85,4 +118,19 @@ test('工单富文本正文的清单保留圆点与缩进', async ({ page }, tes
 
   const indent = await list.evaluate((el) => Number.parseFloat(getComputedStyle(el).paddingLeft) || 0);
   expect(indent).toBeGreaterThan(10);
+});
+
+test('普通客户工单正文与回复按纯文本渲染，不自动升级为 v-html', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name === 'mobile', '工单详情在窄屏是抽屉/折叠形态，这里锁桌面与平板的气泡排版');
+
+  await mockAdminApi(page);
+  await page.goto(`/admin/ticket-conversations/${PLAIN_TICKET_ID}`, { waitUntil: 'domcontentloaded' });
+
+  const messages = page.locator('.message-content');
+  await expect(messages).toHaveCount(2);
+  await expect(page.locator('.message-content--rich')).toHaveCount(0);
+  await expect(messages.first()).toContainText('<ul><li>普通文本</li></ul><img src=x onerror=alert(1)>');
+  await expect(messages.nth(1)).toContainText('&amp;amp;lt;img src=x onerror=alert(1)&amp;amp;gt;');
+  await expect(page.locator('.message-bubble img')).toHaveCount(0);
+  await expect(page.locator('.message-bubble ul')).toHaveCount(0);
 });

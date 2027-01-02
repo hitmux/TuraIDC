@@ -56,10 +56,10 @@ return [
         'purpose' => [
             'title' => '验证场景',
             'type' => 'text',
-            'value' => 'login',
+            'value' => '',
             'required' => false,
-            'placeholder' => 'login',
-            'description' => '场景标识（login / register / comment 等），前端签发与后端核验必须一致。',
+            'placeholder' => '留空则自动绑定各入口服务端场景（如 login / register）',
+            'description' => '可选固定场景标识；留空时由服务端按实际入口场景（_scene）自动校验，防止跨场景复用凭证。',
         ],
         'language' => [
             'title' => '界面语言',

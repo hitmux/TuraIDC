@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace App\Services\System;
 
 use App\Exceptions\BusinessException;
+use App\Support\SecretLogData;
+use Illuminate\Support\Facades\Log;
 use Throwable;
 
 class NotificationTemplateTestSendService
@@ -77,12 +79,26 @@ class NotificationTemplateTestSendService
                 'message' => '发送成功',
                 'error' => null,
             ];
-        } catch (Throwable $exception) {
+        } catch (BusinessException $exception) {
             return [
                 'recipient' => $recipient,
                 'status' => 'failed',
                 'message' => '发送失败',
                 'error' => $exception->getMessage(),
+            ];
+        } catch (Throwable $exception) {
+            Log::warning('[通知模板测试发送] 发送渠道调用异常', [
+                'channel' => $channel,
+                'code' => $code,
+                'exception' => $exception::class,
+                'message' => SecretLogData::text($exception->getMessage()),
+            ]);
+
+            return [
+                'recipient' => $recipient,
+                'status' => 'failed',
+                'message' => '发送失败',
+                'error' => '发送渠道调用失败，请检查渠道配置或查看服务端日志',
             ];
         }
     }

@@ -18,6 +18,8 @@ use App\Support\ContentPublishedCacheVersion;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
+use PHPUnit\Framework\Attributes\PreserveGlobalState;
+use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use Tests\TestCase;
 
 /**
@@ -319,14 +321,18 @@ HTML);
             ->assertHeader('Location', 'https://console.hitmux.example/client/invoices');
     }
 
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
     public function test_remote_shell_cache_is_refreshed_when_the_deployment_address_changes(): void
     {
+        require_once __DIR__.'/../Fakes/OutboundEndpointDns.php';
+
         $url = 'https://www.first.example/index.html';
         config(['idc.seo.frontend_shell_url' => $url, 'app.url' => 'https://api.first.example']);
         Http::fake([
             $url => Http::sequence()
-                ->push('<html><head></head><body><script src="https://api.first.example/setup.js"></script><div id="app"></div></body></html>')
-                ->push('<html><head></head><body><script src="https://api.second.example/setup.js"></script><div id="app"></div></body></html>'),
+                ->push('<html><head></head><body><script src="https://api.first.example/setup.js"></script><div id="app"></div></body></html>', 200, ['Content-Type' => 'text/html; charset=utf-8'])
+                ->push('<html><head></head><body><script src="https://api.second.example/setup.js"></script><div id="app"></div></body></html>', 200, ['Content-Type' => 'text/html; charset=utf-8']),
         ]);
 
         $service = $this->app->make(SeoRenderService::class);

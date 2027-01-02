@@ -33,7 +33,26 @@ export interface RichTextContent {
   text: string;
 }
 
+export interface LegacyHtmlRecordMeta {
+  is_legacy_html?: unknown;
+  content_format?: unknown;
+}
+
 const EMPTY: RichTextContent = { isHtml: false, html: "", text: "" };
+
+/**
+ * 仅当记录携带显式历史只读迁移标记时，才允许进入富文本解析链路。
+ * 普通客户工单正文与回复按领域设计为纯文本，不得隐式解码 HTML 实体或升级为 v-html。
+ */
+export function isLegacyHtmlRecord(
+  meta: LegacyHtmlRecordMeta | null | undefined,
+): boolean {
+  if (!meta || typeof meta !== "object") {
+    return false;
+  }
+
+  return meta.is_legacy_html === true || meta.content_format === "legacy_html";
+}
 
 function decodeHtmlEntities(source: string): string {
   if (!source.includes("&") || typeof DOMParser === "undefined") return source;
@@ -94,21 +113,51 @@ export function resolveRichTextContent(raw: unknown): RichTextContent {
   if (typeof DOMParser === "undefined")
     return { isHtml: false, html: "", text: source };
 
-  const decoded = source.includes("&") ? decodeEscapedHtml(source) : source;
-  const candidate = decoded.trim();
+  try {
+    const decoded = source.includes("&") ? decodeEscapedHtml(source) : source;
+    const candidate = decoded.trim();
 
-  if (!HTML_TAG_PATTERN.test(candidate)) {
-    return { isHtml: false, html: "", text: candidate };
+    if (!HTML_TAG_PATTERN.test(candidate)) {
+      return { isHtml: false, html: "", text: candidate };
+    }
+
+    const html = sanitizeRenderedHtml(candidate).trim();
+    if (!html)
+      return {
+        isHtml: false,
+        html: "",
+        text: toPlainText(candidate, candidate),
+      };
+
+    // 净化后只剩空壳且无可见媒体标签（例如整条内容就是一句被剥掉的 script）时不渲染空气泡
+    if (!hasVisibleContent(html)) {
+      return {
+        isHtml: false,
+        html: "",
+        text: toPlainText(candidate, candidate),
+      };
+    }
+
+    return { isHtml: true, html, text: "" };
+  } catch {
+    return { isHtml: false, html: "", text: source };
+  }
+}
+
+/**
+ * 解析工单正文与回复展示内容。
+ * 默认按纯文本返回；仅对显式标记为历史 HTML 的只读迁移记录执行解码与白名单净化。
+ */
+export function resolveTicketContent(
+  raw: unknown,
+  meta?: LegacyHtmlRecordMeta | null,
+): RichTextContent {
+  const source = String(raw ?? "").trim();
+  if (!source) return EMPTY;
+
+  if (!isLegacyHtmlRecord(meta)) {
+    return { isHtml: false, html: "", text: source };
   }
 
-  const html = sanitizeRenderedHtml(candidate).trim();
-  if (!html)
-    return { isHtml: false, html: "", text: toPlainText(candidate, candidate) };
-
-  // 净化后只剩空壳且无可见媒体标签（例如整条内容就是一句被剥掉的 script）时不渲染空气泡
-  if (!hasVisibleContent(html)) {
-    return { isHtml: false, html: "", text: toPlainText(candidate, candidate) };
-  }
-
-  return { isHtml: true, html, text: "" };
+  return resolveRichTextContent(source);
 }

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
+use App\Exceptions\BusinessException;
 use App\Models\AdminUser;
 use App\Models\IntegrationPlugin;
 use App\Models\Role;
@@ -168,9 +169,9 @@ class PaymentChannelMultiInstanceTest extends TestCase
         $withChannel = $runtime->execute('payment', 'epay', 'payment.is_enabled', [], ['channel_key' => 'gorix']);
         $this->assertTrue((bool) ($withChannel['data']['enabled'] ?? false));
 
-        // 不存在的渠道回退插件默认配置，不能抛异常把下单打断
-        $fallback = $runtime->execute('payment', 'epay', 'payment.is_enabled', [], ['channel_key' => 'not-exists']);
-        $this->assertTrue((bool) ($fallback['data']['enabled'] ?? false));
+        // 不存在的渠道必须 fail-closed 拒绝，不能静默回退默认商户配置/密钥（SEC-026）
+        $this->expectException(BusinessException::class);
+        $runtime->execute('payment', 'epay', 'payment.is_enabled', [], ['channel_key' => 'not-exists']);
     }
 
     public function test_channel_api_requires_manage_permission(): void

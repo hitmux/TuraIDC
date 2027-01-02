@@ -79,8 +79,18 @@ class CorptchaCaptchaService
         }
 
         $endpoint = $this->verifyEndpoint($config);
-        // 必须始终使用服务端配置的 purpose，不信任客户端传入的 purpose（防跨场景复用凭证）
-        $purpose = $this->purpose($config);
+        // 严禁信任客户端传入的 purpose：未显式配置站点固定 purpose 时，优先绑定服务端注入的 _scene，防止跨场景复用凭证；
+        // 注册页共用 client_register 验证组件完成注册发码（email_code/phone_code + _purpose=register），保持前后端口径一致。
+        $configuredPurpose = trim((string) ($config['purpose'] ?? ''));
+        $serverScene = $this->stringFrom($payload, ['_scene']);
+        $serverPurpose = strtolower($this->stringFrom($payload, ['_purpose']));
+        if ($configuredPurpose !== '') {
+            $purpose = $configuredPurpose;
+        } elseif ($serverPurpose === 'register' && in_array($serverScene, ['email_code', 'phone_code'], true)) {
+            $purpose = 'client_register';
+        } else {
+            $purpose = $serverScene !== '' ? $serverScene : $this->purpose($config);
+        }
 
         try {
             $timeout = $this->requestTimeout($config);
@@ -296,7 +306,7 @@ class CorptchaCaptchaService
         $sdkUrl = json_encode($this->sdkUrl($config), JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
         $apiBaseUrl = json_encode($this->verifyEndpointBase($config), JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
         $siteKey = json_encode($this->siteKey($config), JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
-        $purpose = json_encode($this->purpose($config), JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+        $purpose = json_encode(trim((string) ($config['purpose'] ?? '')), JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
         $language = json_encode($this->language($config), JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
         $themeMode = json_encode($this->themeMode($config), JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
 
@@ -482,7 +492,7 @@ class CorptchaCaptchaService
                 widget = Corptcha.render(container, {
                     apiBaseUrl: options.apiBaseUrl || API_BASE_URL,
                     siteKey: String(siteKey),
-                    purpose: options.purpose || PURPOSE,
+                    purpose: PURPOSE || options.purpose || options.scene || 'login',
                     language: normalizeLang(options.language || options.lang || LANGUAGE),
                     theme: { mode: options.themeMode || THEME_MODE },
                     autoExecute: false,

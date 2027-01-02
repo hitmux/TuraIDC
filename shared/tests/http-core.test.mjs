@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict'
 
 import {
+  assertSameApiOrigin,
   isSafeRequest,
   isWriteRequest,
   createRequestId,
@@ -153,6 +154,73 @@ assert.equal(typeof resolveSafeRetryLimit(), 'number', '默认值应为数字')
   const response = await config.adapter(config)
   assert.equal(response.status, 200)
   assert.equal(rawAdapterCalls, 1)
+}
+
+// 17. SEC-040: assertSameApiOrigin 兼容相对与绝对 VITE_API_BASE_URL，拦截跨源与协议相对地址
+{
+  // 相对路径基址（如 /api）
+  assert.doesNotThrow(() =>
+    assertSameApiOrigin(
+      { baseURL: '/api', url: '/v2/client/me', allowAbsoluteUrls: false },
+      '/api',
+      'https://console.example.com',
+    ),
+  )
+
+  for (const badConfig of [
+    { baseURL: '/api', url: 'https://evil.example/steal', withCredentials: true, headers: { 'X-CSRF-TOKEN': 'secret' } },
+    { baseURL: '/api', url: '//evil.example/steal', withCredentials: true, headers: { 'X-CSRF-TOKEN': 'secret' } },
+    { baseURL: '/api', url: '/\\evil.example/steal', withCredentials: true, headers: { 'X-CSRF-TOKEN': 'secret' } },
+    { baseURL: 'https://evil.example/api', url: '/v2/client/me', withCredentials: true, headers: { 'X-CSRF-TOKEN': 'secret' } },
+  ]) {
+    assert.throws(
+      () => assertSameApiOrigin(badConfig, '/api', 'https://console.example.com'),
+      /Blocked cross-origin API request/,
+      `相对基址应拦截跨源请求: ${badConfig.url}`,
+    )
+    assert.equal(badConfig.withCredentials, false, '被拦截请求应关闭 withCredentials')
+    assert.equal(badConfig.headers['X-CSRF-TOKEN'], undefined, '被拦截请求应清理 X-CSRF-TOKEN')
+  }
+
+  // 绝对路径基址（如 https://api.example.com/api/v2）
+  assert.doesNotThrow(() =>
+    assertSameApiOrigin(
+      { baseURL: 'https://api.example.com/api/v2', url: '/client/me', allowAbsoluteUrls: false },
+      'https://api.example.com/api/v2',
+      'https://console.example.com',
+    ),
+  )
+  assert.doesNotThrow(() =>
+    assertSameApiOrigin(
+      { url: 'https://api.example.com/api/v2/admin/auth/info', allowAbsoluteUrls: false },
+      'https://api.example.com/api/v2',
+      'https://admin.example.com',
+    ),
+  )
+
+  for (const badUrl of [
+    'https://evil.example/x',
+    'http://api.example.com/api/v2/client/me',
+    '//evil.example/x',
+    '/\\evil.example/x',
+    'https://api.example.com@evil.example/x',
+    'javascript:alert(1)',
+  ]) {
+    const cfg = {
+      baseURL: 'https://api.example.com/api/v2',
+      url: badUrl,
+      withCredentials: true,
+      headers: { 'X-CSRF-TOKEN': 'secret', Authorization: 'Bearer tok' },
+    }
+    assert.throws(
+      () => assertSameApiOrigin(cfg, 'https://api.example.com/api/v2', 'https://console.example.com'),
+      /Blocked cross-origin API request/,
+      `绝对基址应拦截跨源/伪造请求: ${badUrl}`,
+    )
+    assert.equal(cfg.withCredentials, false)
+    assert.equal(cfg.headers['X-CSRF-TOKEN'], undefined)
+    assert.equal(cfg.headers.Authorization, undefined)
+  }
 }
 
 console.log('http core tests passed')

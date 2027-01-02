@@ -225,7 +225,7 @@
 </template>
 <script setup lang="ts">
 import type { RichTextContent } from '@shared/content';
-import { resolveRichTextContent } from '@shared/content';
+import { resolveTicketContent } from '@shared/content';
 import LoadingState from '@shared/user-v3/components/LoadingState.vue';
 import { AddIcon } from 'tdesign-icons-vue-next';
 import { computed, onMounted } from 'vue';
@@ -288,17 +288,16 @@ async function handleReplyUpload(event: Event) {
 const INITIAL_MESSAGE_KEY = 'initial';
 
 /**
- * 历史工单里有一部分正文被整段 HTML 转义过（库里是 `&lt;!DOCTYPE html&gt;…`），
- * 直接插值会让客户看到满屏实体字符。这里按消息逐条解析一次，模板只读缓存结果，
- * 避免每次渲染都重新解析 + 净化。
+ * 客户工单正文与回复按领域设计默认按纯文本渲染，仅对显式标记历史 HTML 迁移的只读记录
+ * 走白名单富文本解析，避免多层实体转义或无分号实体在客户端被升级为 v-html。
  */
 const richContents = computed(() => {
   const map = new Map<string, RichTextContent>();
   const current = detail.value;
   if (!current) return map;
-  map.set(INITIAL_MESSAGE_KEY, resolveRichTextContent(current.content));
+  map.set(INITIAL_MESSAGE_KEY, resolveTicketContent(current.content, current));
   (current.replies || []).forEach((reply) => {
-    map.set(String(reply.id), resolveRichTextContent(reply.content));
+    map.set(String(reply.id), resolveTicketContent(reply.content, reply));
   });
   return map;
 });

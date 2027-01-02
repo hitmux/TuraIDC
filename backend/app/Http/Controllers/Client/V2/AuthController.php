@@ -223,10 +223,8 @@ class AuthController extends Controller
         $accountType = AccountIdentifier::detectType((string) $data['account']);
         $account = AccountIdentifier::normalizeAccount((string) $data['account']);
 
-        // 在验证码核对前拦截黑名单与非白名单邮箱，防止刷号与白耗验证码配额。
-        $candidateEmail = $accountType === 'email'
-            ? $account
-            : AccountIdentifier::normalizeOptionalEmail((string) ($data['email'] ?? ''));
+        // 在验证码核对前拦截黑名单与非白名单邮箱；仅接受经本次验证码校验的主联系方式，忽略附带未验证邮箱/手机号
+        $candidateEmail = $accountType === 'email' ? $account : null;
         if ($candidateEmail !== null && $candidateEmail !== '') {
             $this->emailPolicyService->assertNewEmailAllowed($candidateEmail, (string) $request->ip());
         }
@@ -259,8 +257,8 @@ class AuthController extends Controller
         $result = $this->authService->clientRegister(
             array_merge($data, [
                 'account' => $account,
-                'email' => $accountType === 'email' ? $account : ($data['email'] ?? null),
-                'phone' => $accountType === 'phone' ? $account : ($data['phone'] ?? null),
+                'email' => $accountType === 'email' ? $account : null,
+                'phone' => $accountType === 'phone' ? $account : null,
             ]),
             $request->ip()
         );
@@ -627,8 +625,8 @@ class AuthController extends Controller
             return $this->sendAnonymousLoginCode($request, 'sms', $phone, $purpose);
         }
 
-        // 旧手机验证场景：目标必须是当前账号已绑定的手机，防止向任意号码发送旧码
-        if ($purpose === 'verify_bound_phone') {
+        // 旧手机 / Passkey Step-Up 验证场景：目标必须是当前账号已绑定的手机，防止向任意号码发码
+        if (in_array($purpose, ['verify_bound_phone', 'passkey_step_up'], true)) {
             $currentUser = $this->resolveAuthenticatedClient($request);
             $currentPhone = $currentUser instanceof User ? trim((string) ($currentUser->phone ?? '')) : '';
             if ($currentPhone === '' || $currentPhone !== $phone) {
@@ -731,8 +729,8 @@ class AuthController extends Controller
             return $this->sendAnonymousLoginCode($request, 'email', $email, 'reset_password');
         }
 
-        // 旧邮箱验证场景：只校验黑名单，不以新注册白名单拦截存量老邮箱
-        if ($purpose === 'verify_bound_email') {
+        // 旧邮箱 / Passkey Step-Up 验证场景：只校验黑名单，不以新注册白名单拦截存量老邮箱，且必须与当前绑定邮箱一致
+        if (in_array($purpose, ['verify_bound_email', 'passkey_step_up'], true)) {
             $this->emailPolicyService->assertNotBanned($email, (string) $request->ip());
             $currentUser = $this->resolveAuthenticatedClient($request);
             $currentEmail = $currentUser instanceof User ? trim((string) ($currentUser->email ?? '')) : '';
@@ -879,7 +877,9 @@ class AuthController extends Controller
             $request->user(),
             (string) $data['oldPassword'],
             (string) $data['newPassword'],
-            $this->clientOperationContext($request)
+            array_merge($this->clientOperationContext($request), [
+                'revoke_passkeys' => $request->boolean('revoke_passkeys', false),
+            ]),
         );
 
         return $this->success(null, '密码修改成功');

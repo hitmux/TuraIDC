@@ -6,6 +6,8 @@ namespace App\Services\ClientServiceConsole;
 
 use App\Exceptions\BusinessException;
 use App\Models\Supplier;
+use App\Support\OutboundEndpointPolicy;
+use App\Support\PublicIpPolicy;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
 
@@ -403,9 +405,11 @@ final class ServiceConsoleAssetService
         ];
 
         if (! $target['is_ip']) {
-            $options[CURLOPT_RESOLVE] = [
-                $target['host'].':'.$target['port'].':'.$target['ip'],
-            ];
+            $options[CURLOPT_RESOLVE] = OutboundEndpointPolicy::curlResolveForValidatedAddresses(
+                $target['host'],
+                $target['port'],
+                [$target['ip']]
+            );
         }
 
         if (defined('CURLOPT_PROTOCOLS') && defined('CURLPROTO_HTTP') && defined('CURLPROTO_HTTPS')) {
@@ -580,101 +584,11 @@ final class ServiceConsoleAssetService
     }
 
     /**
-     * 拒绝所有不能作为公网资源回源目标的地址，包括 IPv4 映射/兼容 IPv6。
+     * 拒绝所有不能作为公网资源回源目标的地址，统一委托 PublicIpPolicy（含 IPv6 全局单播白名单与 IPv4 映射地址归一化）。
      */
     private function isPrivateOrReservedIp(string $ip): bool
     {
-        $ip = $this->normalizeIpForPolicyCheck(trim($ip));
-        $packed = @inet_pton($ip);
-        if ($packed === false) {
-            return true;
-        }
-
-        if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false) {
-            return true;
-        }
-
-        $networks = strlen($packed) === 4
-            ? [
-                ['0.0.0.0', 8],
-                ['10.0.0.0', 8],
-                ['100.64.0.0', 10],
-                ['127.0.0.0', 8],
-                ['169.254.0.0', 16],
-                ['172.16.0.0', 12],
-                ['192.0.0.0', 24],
-                ['192.0.2.0', 24],
-                ['192.88.99.0', 24],
-                ['192.168.0.0', 16],
-                ['198.18.0.0', 15],
-                ['198.51.100.0', 24],
-                ['203.0.113.0', 24],
-                ['224.0.0.0', 4],
-                ['240.0.0.0', 4],
-            ]
-            : [
-                ['::', 128],
-                ['::1', 128],
-                ['100::', 64],
-                ['2001::', 32],
-                ['2001:2::', 48],
-                ['2001:3::', 32],
-                ['2001:4:112::', 48],
-                ['2001:10::', 28],
-                ['2001:20::', 28],
-                ['2001:db8::', 32],
-                ['2002::', 16],
-                ['3fff::', 20],
-                ['fc00::', 7],
-                ['fe80::', 10],
-                ['ff00::', 8],
-            ];
-
-        foreach ($networks as [$network, $prefixLength]) {
-            $networkPacked = @inet_pton($network);
-            if ($networkPacked !== false && $this->ipInNetwork($packed, $networkPacked, $prefixLength)) {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    private function ipInNetwork(string $ip, string $network, int $prefixLength): bool
-    {
-        $fullBytes = intdiv($prefixLength, 8);
-        if ($fullBytes > 0 && substr($ip, 0, $fullBytes) !== substr($network, 0, $fullBytes)) {
-            return false;
-        }
-
-        $remainingBits = $prefixLength % 8;
-        if ($remainingBits === 0) {
-            return true;
-        }
-
-        $mask = (0xFF << (8 - $remainingBits)) & 0xFF;
-
-        return (ord($ip[$fullBytes]) & $mask) === (ord($network[$fullBytes]) & $mask);
-    }
-
-    private function normalizeIpForPolicyCheck(string $ip): string
-    {
-        $packed = @inet_pton($ip);
-        if ($packed === false || strlen($packed) !== 16) {
-            return $ip;
-        }
-
-        $mappedPrefix = str_repeat("\x00", 10)."\xff\xff";
-        $compatiblePrefix = str_repeat("\x00", 12);
-        if (! str_starts_with($packed, $mappedPrefix) && ! str_starts_with($packed, $compatiblePrefix)) {
-            return $ip;
-        }
-
-        $ipv4 = @inet_ntop(substr($packed, 12));
-
-        return is_string($ipv4) && filter_var($ipv4, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false
-            ? $ipv4
-            : $ip;
+        return ! PublicIpPolicy::allows($ip);
     }
 
     private function resolveRedirectUrl(string $baseUrl, string $location): string

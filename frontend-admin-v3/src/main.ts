@@ -2,6 +2,11 @@
 import { DEFAULT_LOCALE, applyDocumentLang } from '@turaidc/shared/locale';
 import { createApp } from 'vue';
 
+// 兼容部分第三方依赖读取 window.global，移出 index.html 内联脚本以收紧 CSP script-src
+if (typeof window !== 'undefined' && !('global' in window)) {
+  (window as unknown as Record<string, unknown>).global = window;
+}
+
 import App from './App.vue';
 import { initAdminSessionActivityTracking } from './app/runtime/session';
 import { siteApi } from './api/site';

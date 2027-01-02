@@ -1041,6 +1041,7 @@ class OrderPaymentOrderBindingRegressionTest extends TestCase
     public function test_cancelled_invoice_successful_alipay_payment_is_credited_to_balance(): void
     {
         [$user, $order, $invoice] = $this->createUserOrderInvoice('cancelpay', '80.00', '10.00');
+        $user->forceFill(['is_verified' => 1, 'verification_status' => 2])->save();
         $invoice->forceFill(['status' => InvoiceStatus::CANCELLED])->save();
 
         $payment = Payment::query()->create([
@@ -1094,6 +1095,7 @@ class OrderPaymentOrderBindingRegressionTest extends TestCase
     public function test_expired_mix_payment_success_restores_balance_and_credits_alipay_amount(): void
     {
         [$user, $order, $invoice] = $this->createUserOrderInvoice('expiredmix', '100.00', '0.00');
+        $user->forceFill(['is_verified' => 1, 'verification_status' => 2])->save();
         $invoice->forceFill([
             'paid_amount' => '30.00',
             'created_at' => now()->subMinutes(10),

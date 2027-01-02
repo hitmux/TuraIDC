@@ -151,6 +151,8 @@ class ServiceConsoleAreaController extends Controller
                 'Expires' => '0',
                 'X-Content-Type-Options' => 'nosniff',
                 'Referrer-Policy' => 'no-referrer',
+                // 防止静态资源端点被直接顶层导航时在同源上下文执行脚本，同时保持合法子资源加载契约。
+                'Content-Security-Policy' => "default-src 'none'; sandbox",
             ]);
         } catch (\Throwable $exception) {
             Log::warning('[服务控制台] 面板静态资源代理失败', [

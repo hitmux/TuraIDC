@@ -76,14 +76,30 @@
         var siteName = String(config.site_name || '').trim().slice(0, 40)
         var browserTitle = String(config.browser_title || '').trim().slice(0, 40)
         // 资源地址不按站点名的短上限截断，否则长路径 + 签名参数会被截坏
-        var favicon = String(config.site_favicon || '').trim()
+        var favicon = String(config.site_favicon || '').replace(/[\u0000-\u001F\u007F]+/g, '').trim()
 
         // 页面标题没有品牌名前缀，这里直接整体替换；SEO 动态渲染与路由守卫
         // 会在其后用完整的站点配置再次覆写，这里只负责首帧不闪默认品牌。
         var baseTitle = browserTitle || siteName
         if (baseTitle) document.title = baseTitle
 
-        if (favicon) {
+        var isSafeFavicon = (function (value) {
+          if (!value || value.length > 2048 || /^[/\\]{2}/.test(value)) return false
+          if (/^data:/i.test(value)) {
+            return /^data:image\/(?:png|jpeg|gif|webp|x-icon);base64,[a-z0-9+/=]+$/i.test(value)
+          }
+          if (/^\/(?![/\\])/.test(value)) {
+            return value.indexOf('\\') === -1
+          }
+          try {
+            var parsed = new URL(value)
+            return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && !parsed.username && !parsed.password
+          } catch (err) {
+            return false
+          }
+        })(favicon)
+
+        if (isSafeFavicon) {
           var icons = document.querySelectorAll('link[rel*="icon"]')
           for (var i = 0; i < icons.length; i++) {
             icons[i].href = favicon

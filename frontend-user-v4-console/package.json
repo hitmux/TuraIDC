@@ -23,7 +23,7 @@
   "dependencies": {
     "@turaidc/shared": "file:../shared",
     "@vueuse/core": "^14.4.0",
-    "axios": "^1.21.0",
+    "axios": "^1.22.0",
     "dayjs": "^1.11.23",
     "echarts": "^6.1.0",
     "markdown-it": "^15.2.1",
@@ -81,7 +81,7 @@
   "lint-staged": {
     "*.{js,jsx,vue,ts,tsx}": [
       "prettier --write",
-      "eslint --fix --max-warnings 0"
+      "eslint --fix --max-warnings 0 --no-warn-ignored"
     ]
   },
   "engines": {

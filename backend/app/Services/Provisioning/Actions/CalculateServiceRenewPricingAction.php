@@ -273,10 +273,16 @@ final class CalculateServiceRenewPricingAction
     }
 
     /**
-     * 推算续费成功后的服务强类型状态：活跃/待开通/暂停/到期均恢复为 Active，已取消维持 Cancelled。
+     * 推算续费成功后的服务强类型状态：
+     * - 活跃/到期恢复为 Active；
+     * - 暂停仅在非管理员暂停且暂停原因为到期欠费（expired）时恢复为 Active，其余保持 Suspended；
+     * - 待开通（Pending）与已取消（Cancelled）严禁借续费翻转为 Active。
      */
-    public function resolveRenewedStatus(int|ServiceStatusEnum $status): ServiceStatusEnum
-    {
+    public function resolveRenewedStatus(
+        int|ServiceStatusEnum $status,
+        ?string $suspendedReason = null,
+        ?string $suspendedOrigin = null,
+    ): ServiceStatusEnum {
         $resolved = $status instanceof ServiceStatusEnum
             ? $status
             : ServiceStatusEnum::tryFrom($status);
@@ -287,11 +293,26 @@ final class CalculateServiceRenewPricingAction
 
         return match ($resolved) {
             ServiceStatusEnum::Active,
-            ServiceStatusEnum::Pending,
-            ServiceStatusEnum::Suspended,
             ServiceStatusEnum::Expired => ServiceStatusEnum::Active,
+            ServiceStatusEnum::Suspended => $this->canRestoreSuspendedOnRenew($suspendedReason, $suspendedOrigin)
+                ? ServiceStatusEnum::Active
+                : ServiceStatusEnum::Suspended,
+            ServiceStatusEnum::Pending => ServiceStatusEnum::Pending,
             ServiceStatusEnum::Cancelled => ServiceStatusEnum::Cancelled,
         };
+    }
+
+    /**
+     * 判定暂停态实例是否允许通过续费自动恢复：
+     * 必须非管理员手动暂停且暂停原因为到期欠费（Service::SUSPENDED_REASON_EXPIRED）。
+     */
+    public function canRestoreSuspendedOnRenew(?string $suspendedReason, ?string $suspendedOrigin): bool
+    {
+        if (strtolower(trim((string) $suspendedOrigin)) === 'admin') {
+            return false;
+        }
+
+        return trim((string) $suspendedReason) === Service::SUSPENDED_REASON_EXPIRED;
     }
 
     /**

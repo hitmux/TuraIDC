@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -12,20 +13,24 @@ import (
 )
 
 const (
-	DefaultHost                 = "127.0.0.1"
-	DefaultPort                 = 8100
-	DefaultPath                 = "/ws/vnc"
-	DefaultMetricsAddr          = "127.0.0.1:8101"
-	DefaultInternalAPIBase      = "http://127.0.0.1:8000"
-	DefaultMaxConnections       = 2048
-	DefaultHandshakeTimeout     = 15 * time.Second
-	DefaultIdleTimeout          = 300 * time.Second
-	DefaultFirstFrameTimeout    = 20 * time.Second
-	DefaultMaxMessageBytes      = int64(1048576)
-	DefaultShutdownTimeout      = 10 * time.Second
-	DefaultLogLevel             = "info"
-	DefaultSSLVerify            = true
-	DefaultAllowPrivateUpstream = false
+	DefaultHost                     = "127.0.0.1"
+	DefaultPort                     = 8100
+	DefaultPath                     = "/ws/vnc"
+	DefaultMetricsAddr              = "127.0.0.1:8101"
+	DefaultInternalAPIBase          = "http://127.0.0.1:8000"
+	DefaultMaxConnections           = 2048
+	DefaultMaxConnectionsPerIP      = 16
+	DefaultMaxConnectionsPerService = 8
+	DefaultTrustedProxies           = "127.0.0.0/8,::1/128"
+	DefaultHandshakeTimeout         = 15 * time.Second
+	DefaultIdleTimeout              = 300 * time.Second
+	DefaultFirstFrameTimeout        = 20 * time.Second
+	DefaultMaxMessageBytes          = int64(1048576)
+	DefaultShutdownTimeout          = 10 * time.Second
+	DefaultLogLevel                 = "info"
+	DefaultSSLVerify                = true
+	DefaultAllowPrivateUpstream     = false
+	DefaultAllowInsecureWS          = false
 )
 
 var (
@@ -35,43 +40,51 @@ var (
 
 // Config holds runtime settings for the vnc-relay subcommand.
 type Config struct {
-	Host                 string
-	Port                 int
-	Path                 string
-	MetricsAddr          string
-	InternalAPIBase      string
-	InternalAPIHost      string
-	InternalSecret       string
-	MaxConnections       int
-	HandshakeTimeout     time.Duration
-	IdleTimeout          time.Duration
-	FirstFrameTimeout    time.Duration
-	MaxMessageBytes      int64
-	SSLVerify            bool
-	CABundle             string
-	AllowPrivateUpstream bool
-	DefaultOrigin        string
-	ShutdownTimeout      time.Duration
-	LogLevel             string
+	Host                     string
+	Port                     int
+	Path                     string
+	MetricsAddr              string
+	InternalAPIBase          string
+	InternalAPIHost          string
+	InternalSecret           string
+	MaxConnections           int
+	MaxConnectionsPerIP      int
+	MaxConnectionsPerService int
+	TrustedProxies           string
+	HandshakeTimeout         time.Duration
+	IdleTimeout              time.Duration
+	FirstFrameTimeout        time.Duration
+	MaxMessageBytes          int64
+	SSLVerify                bool
+	CABundle                 string
+	AllowPrivateUpstream     bool
+	AllowInsecureWS          bool
+	DefaultOrigin            string
+	ShutdownTimeout          time.Duration
+	LogLevel                 string
 }
 
 // DefaultConfig returns a Config populated with safe production defaults.
 func DefaultConfig() Config {
 	return Config{
-		Host:                 DefaultHost,
-		Port:                 DefaultPort,
-		Path:                 DefaultPath,
-		MetricsAddr:          DefaultMetricsAddr,
-		InternalAPIBase:      DefaultInternalAPIBase,
-		MaxConnections:       DefaultMaxConnections,
-		HandshakeTimeout:     DefaultHandshakeTimeout,
-		IdleTimeout:          DefaultIdleTimeout,
-		FirstFrameTimeout:    DefaultFirstFrameTimeout,
-		MaxMessageBytes:      DefaultMaxMessageBytes,
-		SSLVerify:            DefaultSSLVerify,
-		AllowPrivateUpstream: DefaultAllowPrivateUpstream,
-		ShutdownTimeout:      DefaultShutdownTimeout,
-		LogLevel:             DefaultLogLevel,
+		Host:                     DefaultHost,
+		Port:                     DefaultPort,
+		Path:                     DefaultPath,
+		MetricsAddr:              DefaultMetricsAddr,
+		InternalAPIBase:          DefaultInternalAPIBase,
+		MaxConnections:           DefaultMaxConnections,
+		MaxConnectionsPerIP:      DefaultMaxConnectionsPerIP,
+		MaxConnectionsPerService: DefaultMaxConnectionsPerService,
+		TrustedProxies:           DefaultTrustedProxies,
+		HandshakeTimeout:         DefaultHandshakeTimeout,
+		IdleTimeout:              DefaultIdleTimeout,
+		FirstFrameTimeout:        DefaultFirstFrameTimeout,
+		MaxMessageBytes:          DefaultMaxMessageBytes,
+		SSLVerify:                DefaultSSLVerify,
+		AllowPrivateUpstream:     DefaultAllowPrivateUpstream,
+		AllowInsecureWS:          DefaultAllowInsecureWS,
+		ShutdownTimeout:          DefaultShutdownTimeout,
+		LogLevel:                 DefaultLogLevel,
 	}
 }
 
@@ -121,6 +134,23 @@ func LoadConfig(args []string, lookupEnv func(string) (string, bool)) (Config, e
 			return cfg, fmt.Errorf("%w: VNC_RELAY_MAX_CONNECTIONS=%q: %w", ErrInvalidConfig, v, err)
 		}
 		cfg.MaxConnections = n
+	}
+	if v := strings.TrimSpace(getenv("VNC_RELAY_MAX_CONNECTIONS_PER_IP")); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil {
+			return cfg, fmt.Errorf("%w: VNC_RELAY_MAX_CONNECTIONS_PER_IP=%q: %w", ErrInvalidConfig, v, err)
+		}
+		cfg.MaxConnectionsPerIP = n
+	}
+	if v := strings.TrimSpace(getenv("VNC_RELAY_MAX_CONNECTIONS_PER_SERVICE")); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil {
+			return cfg, fmt.Errorf("%w: VNC_RELAY_MAX_CONNECTIONS_PER_SERVICE=%q: %w", ErrInvalidConfig, v, err)
+		}
+		cfg.MaxConnectionsPerService = n
+	}
+	if v, ok := lookupEnv("VNC_RELAY_TRUSTED_PROXIES"); ok {
+		cfg.TrustedProxies = strings.TrimSpace(v)
 	}
 	if v := strings.TrimSpace(getenv("VNC_RELAY_HANDSHAKE_TIMEOUT")); v != "" {
 		d, err := parseDurationFlex(v)
@@ -173,6 +203,13 @@ func LoadConfig(args []string, lookupEnv func(string) (string, bool)) (Config, e
 		}
 		cfg.AllowPrivateUpstream = b
 	}
+	if v := strings.TrimSpace(getenv("VNC_RELAY_ALLOW_INSECURE_WS")); v != "" {
+		b, err := parseBoolFlex(v)
+		if err != nil {
+			return cfg, fmt.Errorf("%w: VNC_RELAY_ALLOW_INSECURE_WS=%q: %w", ErrInvalidConfig, v, err)
+		}
+		cfg.AllowInsecureWS = b
+	}
 	if v := strings.TrimSpace(getenv("VNC_RELAY_DEFAULT_ORIGIN")); v != "" {
 		cfg.DefaultOrigin = v
 	}
@@ -190,6 +227,9 @@ func LoadConfig(args []string, lookupEnv func(string) (string, bool)) (Config, e
 	fs.StringVar(&cfg.InternalAPIHost, "internal-api-host", cfg.InternalAPIHost, "Optional Host header override for internal API requests (VNC_RELAY_INTERNAL_API_HOST)")
 	fs.StringVar(&cfg.InternalSecret, "internal-secret", cfg.InternalSecret, "Shared HMAC secret for internal API (VNC_RELAY_INTERNAL_SECRET, fallback INTERNAL_SUBSYSTEM_SECRET)")
 	fs.IntVar(&cfg.MaxConnections, "max-connections", cfg.MaxConnections, "Maximum concurrent relay connections (VNC_RELAY_MAX_CONNECTIONS)")
+	fs.IntVar(&cfg.MaxConnectionsPerIP, "max-connections-per-ip", cfg.MaxConnectionsPerIP, "Maximum active relay connections per client IP (VNC_RELAY_MAX_CONNECTIONS_PER_IP)")
+	fs.IntVar(&cfg.MaxConnectionsPerService, "max-connections-per-service", cfg.MaxConnectionsPerService, "Maximum active relay connections per service_id (VNC_RELAY_MAX_CONNECTIONS_PER_SERVICE)")
+	fs.StringVar(&cfg.TrustedProxies, "trusted-proxies", cfg.TrustedProxies, "Comma-separated trusted proxy IPs/CIDRs for X-Forwarded-For parsing, empty to disable (VNC_RELAY_TRUSTED_PROXIES)")
 	fs.DurationVar(&cfg.HandshakeTimeout, "handshake-timeout", cfg.HandshakeTimeout, "Handshake timeout (VNC_RELAY_HANDSHAKE_TIMEOUT)")
 	fs.DurationVar(&cfg.IdleTimeout, "idle-timeout", cfg.IdleTimeout, "Bidirectional idle timeout (VNC_RELAY_IDLE_TIMEOUT)")
 	fs.DurationVar(&cfg.FirstFrameTimeout, "first-frame-timeout", cfg.FirstFrameTimeout, "Upstream first-frame timeout (VNC_RELAY_FIRST_FRAME_TIMEOUT)")
@@ -197,6 +237,7 @@ func LoadConfig(args []string, lookupEnv func(string) (string, bool)) (Config, e
 	fs.BoolVar(&cfg.SSLVerify, "ssl-verify", cfg.SSLVerify, "Verify upstream TLS certificates (VNC_RELAY_SSL_VERIFY)")
 	fs.StringVar(&cfg.CABundle, "ca-bundle", cfg.CABundle, "Optional PEM CA bundle path for upstream TLS (VNC_RELAY_CA_BUNDLE)")
 	fs.BoolVar(&cfg.AllowPrivateUpstream, "allow-private-upstream", cfg.AllowPrivateUpstream, "Allow dialing private/reserved upstream IPs (dev only) (VNC_RELAY_ALLOW_PRIVATE_UPSTREAM)")
+	fs.BoolVar(&cfg.AllowInsecureWS, "allow-insecure-ws", cfg.AllowInsecureWS, "Allow plaintext ws:// upstream VNC targets (VNC_RELAY_ALLOW_INSECURE_WS)")
 	fs.StringVar(&cfg.DefaultOrigin, "default-origin", cfg.DefaultOrigin, "Fallback Origin header / allowed origin (VNC_RELAY_DEFAULT_ORIGIN)")
 	fs.StringVar(&cfg.LogLevel, "log-level", cfg.LogLevel, "Structured log level: debug|info|warn|error (VNC_RELAY_LOG_LEVEL)")
 
@@ -222,6 +263,10 @@ func (c *Config) Validate() error {
 	}
 	c.CABundle = strings.TrimSpace(c.CABundle)
 	c.DefaultOrigin = strings.TrimSpace(c.DefaultOrigin)
+	c.TrustedProxies = strings.TrimSpace(c.TrustedProxies)
+	if strings.EqualFold(c.TrustedProxies, "none") || strings.EqualFold(c.TrustedProxies, "off") || strings.EqualFold(c.TrustedProxies, "disabled") {
+		c.TrustedProxies = ""
+	}
 
 	if strings.TrimSpace(c.InternalSecret) == "" {
 		return ErrEmptyInternalSecret
@@ -246,6 +291,15 @@ func (c *Config) Validate() error {
 	}
 	if c.MaxConnections <= 0 {
 		return fmt.Errorf("%w: max-connections must be positive", ErrInvalidConfig)
+	}
+	if c.MaxConnectionsPerIP <= 0 {
+		return fmt.Errorf("%w: max-connections-per-ip must be positive", ErrInvalidConfig)
+	}
+	if c.MaxConnectionsPerService <= 0 {
+		return fmt.Errorf("%w: max-connections-per-service must be positive", ErrInvalidConfig)
+	}
+	if _, err := parseTrustedProxies(c.TrustedProxies); err != nil {
+		return fmt.Errorf("%w: trusted-proxies %q: %w", ErrInvalidConfig, c.TrustedProxies, err)
 	}
 	if c.HandshakeTimeout <= 0 {
 		return fmt.Errorf("%w: handshake-timeout must be positive", ErrInvalidConfig)
@@ -327,4 +381,34 @@ func hasInvalidHostHeader(host string) bool {
 		}
 	}
 	return false
+}
+
+func parseTrustedProxies(raw string) ([]netip.Prefix, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || strings.EqualFold(trimmed, "none") || strings.EqualFold(trimmed, "off") || strings.EqualFold(trimmed, "disabled") {
+		return nil, nil
+	}
+	parts := strings.Split(trimmed, ",")
+	out := make([]netip.Prefix, 0, len(parts))
+	for _, part := range parts {
+		item := strings.TrimSpace(part)
+		if item == "" {
+			continue
+		}
+		if strings.Contains(item, "/") {
+			pfx, err := netip.ParsePrefix(item)
+			if err != nil {
+				return nil, fmt.Errorf("invalid CIDR %q: %w", item, err)
+			}
+			out = append(out, pfx.Masked())
+			continue
+		}
+		addr, err := netip.ParseAddr(strings.Trim(item, "[]"))
+		if err != nil {
+			return nil, fmt.Errorf("invalid IP %q: %w", item, err)
+		}
+		addr = addr.Unmap()
+		out = append(out, netip.PrefixFrom(addr, addr.BitLen()))
+	}
+	return out, nil
 }

@@ -866,6 +866,8 @@ export interface TicketReply {
   ticket_id?: number | string;
   user_id?: number | string;
   content?: string;
+  is_legacy_html?: boolean;
+  content_format?: string;
   is_staff?: boolean | number;
   sender_type?: string;
   sender_name?: string;
@@ -932,6 +934,8 @@ export interface TicketUpstreamDeliveryLogsResponse {
 
 export interface TicketDetail extends TicketRecord {
   content?: string;
+  is_legacy_html?: boolean;
+  content_format?: string;
   close_reason?: string | null;
   close_reason_label?: string | null;
   service_id?: number | string | null;

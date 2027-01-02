@@ -12,11 +12,26 @@ class RegisterRequest extends ClientFormRequest
 {
     protected function prepareForValidation(): void
     {
-        $account = $this->input('email') ?? $this->input('phone') ?? $this->input('account');
+        $rawAccount = $this->input('account');
+        if (! is_string($rawAccount) || trim($rawAccount) === '') {
+            $rawAccount = $this->input('email') ?? $this->input('phone');
+        }
+
+        $account = trim((string) $rawAccount);
+        $accountType = AccountIdentifier::detectType($account);
+
+        // 仅保留通过本次验证码核验的主联系方式，丢弃未核验的附带邮箱或手机号，防止未验证联系方式被直接绑定入库
+        $email = $accountType === 'email'
+            ? AccountIdentifier::normalizeOptionalEmail($account)
+            : null;
+        $phone = $accountType === 'phone'
+            ? AccountIdentifier::normalizeOptionalPhone($account)
+            : null;
+
         $this->merge([
-            'account' => trim((string) $account),
-            'email' => AccountIdentifier::normalizeOptionalEmail((string) $this->input('email')),
-            'phone' => AccountIdentifier::normalizeOptionalPhone((string) $this->input('phone')),
+            'account' => $account,
+            'email' => $email,
+            'phone' => $phone,
         ]);
     }
 

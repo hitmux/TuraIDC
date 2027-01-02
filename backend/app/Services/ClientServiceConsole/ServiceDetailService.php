@@ -27,6 +27,7 @@ use App\Support\ServiceHostname;
 use App\Support\SqlLike;
 use App\Support\TextSanitizer;
 use App\Support\UpstreamInstanceId;
+use App\ValueObjects\Money;
 use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\Cache;
@@ -1409,6 +1410,7 @@ class ServiceDetailService
             }
 
             $price = $this->extractFlowPacketPrice($priceText);
+            $priceValid = $price !== null;
 
             $flowPacketId = 0;
             $buyLink = $xpath->query(".//a[contains(@class, 'buy_flowpacket')]", $row);
@@ -1428,8 +1430,8 @@ class ServiceDetailService
             $packages[] = [
                 'label' => $nameText !== '' ? $nameText : $this->formatFlowPacketLabel($targetValue),
                 'target_value' => $targetValue,
-                'price' => $price,
-                'enabled' => 1,
+                'price' => $price ?? '0.00',
+                'enabled' => $priceValid ? 1 : 0,
                 'sort_order' => $sortOrder,
                 'flow_packet_id' => $flowPacketId,
             ];
@@ -1472,14 +1474,15 @@ class ServiceDetailService
             }
 
             $price = $this->extractFlowPacketPrice($priceText);
+            $priceValid = $price !== null;
             $flowPacketId = $this->extractFlowPacketIdFromAttributes([$rowHtml]);
 
             $sortOrder++;
             $packages[] = [
                 'label' => $nameText !== '' ? $nameText : $this->formatFlowPacketLabel($targetValue),
                 'target_value' => $targetValue,
-                'price' => $price,
-                'enabled' => 1,
+                'price' => $price ?? '0.00',
+                'enabled' => $priceValid ? 1 : 0,
                 'sort_order' => $sortOrder,
                 'flow_packet_id' => $flowPacketId,
             ];
@@ -1535,15 +1538,18 @@ class ServiceDetailService
         return 0;
     }
 
-    private function extractFlowPacketPrice(string $text): string
+    private function extractFlowPacketPrice(string $text): ?string
     {
         $text = trim($text);
 
         if (preg_match('/([\d]+(?:\.[\d]+)?)/', $text, $matches) === 1) {
-            return number_format(max((float) $matches[1], 0), 2, '.', '');
+            $money = Money::parseOrZero($matches[1], allowRounding: true);
+            if ($money->isPositive()) {
+                return $money->toYuanString();
+            }
         }
 
-        return '0.00';
+        return null;
     }
 
     private function formatFlowPacketLabel(int $targetValue): string

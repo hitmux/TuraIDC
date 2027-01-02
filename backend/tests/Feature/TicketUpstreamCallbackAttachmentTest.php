@@ -271,7 +271,8 @@ final class TicketUpstreamCallbackAttachmentTest extends TestCase
     {
         [$ticket] = $this->createBindingFixture();
         $secret = bin2hex(random_bytes(32));
-        config(['ticket_upstream.callback_secret' => $secret]);
+        $this->assertTrue((bool) config('ticket_upstream.callback_require_freshness'));
+        config(['ticket_upstream.callback_secret' => $secret, 'ticket_upstream.callback_require_freshness' => false]);
         $payload = ['tid' => (string) $ticket->upstreamBinding->upstream_ticket_id,
             'content' => '现代入口仍使用自己的签名', 'signature_version' => '2'];
         $sign = static function (array $payload) use ($secret): array {

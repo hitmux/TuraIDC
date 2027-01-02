@@ -44,12 +44,16 @@ class PluginFileLoader
         try {
             $cached = Cache::get($cacheKey);
             if (is_array($cached) && isset($cached['files'], $cached['mtimes'])
-                && is_array($cached['files']) && is_array($cached['mtimes'])
-                && $this->cachedFilesAreCurrent($cached['files'], $cached['mtimes'])) {
-                /** @var list<string> $files */
-                $files = $cached['files'];
+                && is_array($cached['files']) && is_array($cached['mtimes'])) {
+                if ($this->cachedFilesAreCurrent($cached['files'], $cached['mtimes'], $manifest)) {
+                    /** @var list<string> $files */
+                    $files = $cached['files'];
 
-                return $files;
+                    return $files;
+                }
+
+                // 缓存中存在失效、越界或符号链接路径时立即主动清除缓存并重扫磁盘。
+                Cache::forget($cacheKey);
             }
         } catch (\Throwable) {
             // 缓存后端不可用时回退磁盘扫描
@@ -83,12 +87,12 @@ class PluginFileLoader
         }
 
         $vendorAutoload = $manifest->basePath.DIRECTORY_SEPARATOR.'vendor'.DIRECTORY_SEPARATOR.'autoload.php';
-        if (is_file($vendorAutoload)) {
+        if (! is_link($vendorAutoload) && is_file($vendorAutoload)) {
             $ordered[] = $vendorAutoload;
         }
 
         foreach (glob($manifest->basePath.DIRECTORY_SEPARATOR.'*.php') ?: [] as $pluginFile) {
-            if (basename($pluginFile) === 'config.php') {
+            if (basename($pluginFile) === 'config.php' || is_link($pluginFile)) {
                 continue;
             }
 
@@ -126,7 +130,7 @@ class PluginFileLoader
 
         /** @var \SplFileInfo $file */
         foreach ($iterator as $file) {
-            if ($file->isFile() && strtolower($file->getExtension()) === 'php') {
+            if (! $file->isLink() && $file->isFile() && strtolower($file->getExtension()) === 'php') {
                 $files[] = $file->getPathname();
             }
         }
@@ -185,25 +189,44 @@ class PluginFileLoader
     }
 
     /**
+     * 校验缓存文件清单的归属边界与时效：拒绝符号链接、非 .php 文件及插件根目录之外的路径。
+     *
      * @param  array<mixed>  $files
      * @param  array<mixed>  $mtimes
      */
-    private function cachedFilesAreCurrent(array $files, array $mtimes): bool
+    private function cachedFilesAreCurrent(array $files, array $mtimes, PluginManifest $manifest): bool
     {
+        if (count($files) !== count($mtimes)) {
+            return false;
+        }
+
+        $baseRealPath = realpath($manifest->basePath);
+        if ($baseRealPath === false) {
+            return false;
+        }
+        $allowedPrefix = rtrim($baseRealPath, DIRECTORY_SEPARATOR).DIRECTORY_SEPARATOR;
+
         foreach ($files as $index => $file) {
-            if (! is_string($file)) {
+            if (! is_string($file) || $file === '') {
                 return false;
             }
             clearstatcache(true, $file);
-            if (! is_file($file)) {
+            if (is_link($file) || ! is_file($file)) {
                 return false;
             }
-            if ((int) ($mtimes[$index] ?? -1) !== (int) (@filemtime($file) ?: 0)) {
+            if (strtolower(pathinfo($file, PATHINFO_EXTENSION)) !== 'php') {
+                return false;
+            }
+            $realFile = realpath($file);
+            if ($realFile === false || ! str_starts_with($realFile, $allowedPrefix)) {
+                return false;
+            }
+            if ((int) ($mtimes[$index] ?? -1) !== (int) (@filemtime($realFile) ?: 0)) {
                 return false;
             }
         }
 
-        return count($files) === count($mtimes);
+        return true;
     }
 
     /**

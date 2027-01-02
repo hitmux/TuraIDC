@@ -7,6 +7,7 @@ namespace App\Services\Auth;
 use App\Exceptions\BusinessException;
 use App\Models\User;
 use App\Models\UserSocialBinding;
+use Illuminate\Contracts\Cache\LockProvider;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -24,6 +25,9 @@ class SocialLoginService
     /** state 存活时间：够用户走完第三方授权，又不至于长期可重放。 */
     private const STATE_TTL_SECONDS = 600;
 
+    /** 与 OAuth PKCE / WebAuthn / 2FA 一致落到 redis_volatile，避免业务缓存清理误伤在途授权 */
+    private const STATE_STORE = 'redis_volatile';
+
     private const STATE_CACHE_PREFIX = 'social_login_state:';
 
     private const REGISTER_INTENT_CACHE_PREFIX = 'social_register_intent:';
@@ -31,23 +35,24 @@ class SocialLoginService
     /**
      * 签发一次性 state 并缓存绑定上下文。
      *
-     * state 的作用有两个：防 CSRF（回调必须带回本站发出的原值），
-     * 以及把「发起时的意图」带到回调（登录 or 绑定、
-     * 以及绑定场景下的 user_id）。不放 cookie 是为了在多标签页并行授权时不互相覆盖。
+     * state 的作用有两个：防 CSRF（回调必须带回本站发出的原值，且可绑定浏览器随机 nonce 哈希），
+     * 以及把「发起时的意图」带到回调（登录 or 绑定、以及绑定场景下的 user_id）。
      *
-     * @param  array{intent: string, user_id?: int|null}  $context
+     * @param  array{intent: string, user_id?: int|null, browser_nonce?: string|null}  $context
      */
     public function issueState(string $provider, string $channel, array $context): string
     {
         $state = Str::random(48);
+        $browserNonce = trim((string) ($context['browser_nonce'] ?? ''));
 
-        Cache::put(
+        Cache::store(self::STATE_STORE)->put(
             self::STATE_CACHE_PREFIX.$state,
             [
                 'provider' => $provider,
                 'channel' => $channel,
                 'intent' => (string) $context['intent'],
                 'user_id' => isset($context['user_id']) ? (int) $context['user_id'] : null,
+                'browser_nonce_hash' => $browserNonce !== '' ? hash('sha256', $browserNonce) : '',
             ],
             self::STATE_TTL_SECONDS
         );
@@ -57,12 +62,13 @@ class SocialLoginService
 
     /**
      * 取出并消费 state。一次性：取到即删，重放必然失败。
+     * 当签发时绑定了 browser_nonce 时，强制以常量时间 hash_equals 校验当前浏览器 Cookie 中的 nonce。
      *
      * @return array{provider: string, channel: string, intent: string, user_id: int|null}
      *
      * @throws BusinessException
      */
-    public function consumeState(string $state): array
+    public function consumeState(string $state, ?string $browserNonce = null): array
     {
         $state = trim($state);
 
@@ -75,6 +81,14 @@ class SocialLoginService
 
         if (! is_array($payload)) {
             throw new BusinessException('第三方登录校验已过期，请重新发起', 42200, 422);
+        }
+
+        $expectedNonceHash = (string) ($payload['browser_nonce_hash'] ?? '');
+        if ($expectedNonceHash !== '') {
+            $actualNonce = trim((string) ($browserNonce ?? ''));
+            if ($actualNonce === '' || ! hash_equals($expectedNonceHash, hash('sha256', $actualNonce))) {
+                throw new BusinessException('第三方登录安全校验失败，请重新发起', 42200, 422);
+            }
         }
 
         return [
@@ -91,7 +105,7 @@ class SocialLoginService
     public function issueRegisterIntent(string $provider, string $channel, array $profile): string
     {
         $intent = Str::random(48);
-        Cache::put(self::REGISTER_INTENT_CACHE_PREFIX.$intent, [
+        Cache::store(self::STATE_STORE)->put(self::REGISTER_INTENT_CACHE_PREFIX.$intent, [
             'provider' => $provider,
             'channel' => $channel,
             'profile' => $profile,
@@ -115,8 +129,14 @@ class SocialLoginService
 
     private function consumeCachedPayload(string $key): mixed
     {
+        $cache = Cache::store(self::STATE_STORE);
+        $store = $cache->getStore();
+        if (! $store instanceof LockProvider) {
+            throw new BusinessException('第三方登录缓存并发锁不可用，请稍后重试', 50000, 500);
+        }
+
         // Cache::pull 本身分开读、删，两个请求可能同时读到同一个意向。
-        return Cache::lock($key.':consume', 10)->get(static fn () => Cache::pull($key));
+        return $store->lock($key.':consume', 10)->get(static fn () => $cache->pull($key));
     }
 
     /**

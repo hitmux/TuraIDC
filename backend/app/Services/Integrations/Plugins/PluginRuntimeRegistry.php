@@ -20,6 +20,7 @@ use App\Services\Sms\Contracts\SmsDriver;
 use App\Services\Upstream\Contracts\UpstreamDriver;
 use App\Services\Verification\Contracts\VerificationDriver;
 use App\Support\DatabaseSchema;
+use App\Support\SecretLogData;
 use App\Support\SensitiveDataSanitizer;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Support\Facades\Cache;
@@ -124,12 +125,23 @@ class PluginRuntimeRegistry
             try {
                 return app(PaymentChannelService::class)
                     ->resolvedConfig($plugin, $channelKey);
-            } catch (\Throwable $exception) {
-                Log::warning('[插件] 渠道配置解析失败，回退插件默认配置', [
+            } catch (BusinessException $exception) {
+                Log::warning('[插件] 支付渠道配置解析失败，已拒绝回退插件默认配置', [
                     'plugin_id' => (int) $plugin->id,
                     'channel_key' => $channelKey,
-                    'message' => $exception->getMessage(),
+                    'message' => SecretLogData::text($exception->getMessage()),
                 ]);
+
+                throw $exception;
+            } catch (\Throwable $exception) {
+                Log::error('[插件] 支付渠道配置解析异常，已拒绝回退插件默认配置', [
+                    'plugin_id' => (int) $plugin->id,
+                    'channel_key' => $channelKey,
+                    'message' => SecretLogData::text($exception->getMessage()),
+                    'exception' => $exception::class,
+                ]);
+
+                throw new BusinessException('支付渠道配置解析失败，已拒绝回退默认配置', 42200);
             }
         }
 

@@ -7,6 +7,7 @@ import {
   SPLASH_BRANDING_STORAGE_KEY,
   persistSplashBranding,
   readSplashBranding,
+  sanitizeBrandAssetUrl,
 } from '../runtime/branding.ts'
 
 function createStorage(initial = {}) {
@@ -55,10 +56,11 @@ function createStorage(initial = {}) {
 {
   const storage = createStorage()
   const long = 'A'.repeat(SPLASH_BRANDING_MAX_LENGTH + 20)
-  persistSplashBranding({ site_name: long, site_favicon: long }, storage)
+  const longFavicon = `https://api.example.com/uploads/${'a'.repeat(SPLASH_BRANDING_MAX_LENGTH)}/favicon.png`
+  persistSplashBranding({ site_name: long, site_favicon: longFavicon }, storage)
   assert.equal(readSplashBranding(storage).site_name.length, SPLASH_BRANDING_MAX_LENGTH)
-  // 60 字符虽超出站点名上限，但未达 URL 上限，不该被截断
-  assert.equal(readSplashBranding(storage).site_favicon, long)
+  // 超出站点名上限但未达 URL 上限的合法地址不该被截断
+  assert.equal(readSplashBranding(storage).site_favicon, longFavicon)
 
   // 即使缓存被外部篡改成超长值，读取侧也要兜住
   const tampered = createStorage({
@@ -209,6 +211,53 @@ function createStorage(initial = {}) {
     !/图拉/.test(sharedBrandingSource),
     'shared/runtime/branding.ts 不得写死默认站点名',
   )
+}
+
+// 11. SEC-041: 品牌资源 URL 校验拒绝协议相对 //、userinfo、data:image/svg+xml，仅放行安全光栅位图 data:、相对路径与 http(s)
+{
+  assert.equal(sanitizeBrandAssetUrl('//evil.example/logo.png'), '')
+  assert.equal(sanitizeBrandAssetUrl('/\\evil.example/logo.png'), '')
+  assert.equal(sanitizeBrandAssetUrl('\\\\evil.example/logo.png'), '')
+  assert.equal(sanitizeBrandAssetUrl(`https://${'demo'}:${'val'}@evil.example/logo.png`), '')
+  assert.equal(sanitizeBrandAssetUrl('data:image/svg+xml;base64,PHN2Zz4='), '')
+  assert.equal(sanitizeBrandAssetUrl('data:image/svg+xml,<svg onload=alert(1)>'), '')
+  assert.equal(sanitizeBrandAssetUrl('data:text/html,<script>alert(1)</script>'), '')
+  assert.equal(sanitizeBrandAssetUrl('javascript:alert(1)'), '')
+
+  assert.equal(sanitizeBrandAssetUrl('data:image/png;base64,iVBORw0KGgo='), 'data:image/png;base64,iVBORw0KGgo=')
+  assert.equal(sanitizeBrandAssetUrl('data:image/jpeg;base64,/9j/4AAQ='), 'data:image/jpeg;base64,/9j/4AAQ=')
+  assert.equal(sanitizeBrandAssetUrl('data:image/gif;base64,R0lGODlh'), 'data:image/gif;base64,R0lGODlh')
+  assert.equal(sanitizeBrandAssetUrl('data:image/webp;base64,UklGRg=='), 'data:image/webp;base64,UklGRg==')
+  assert.equal(sanitizeBrandAssetUrl('data:image/x-icon;base64,AAABAA=='), 'data:image/x-icon;base64,AAABAA==')
+  assert.equal(sanitizeBrandAssetUrl('/branding/custom.png'), '/branding/custom.png')
+  assert.equal(sanitizeBrandAssetUrl('https://cdn.example.com/logo.png'), 'https://cdn.example.com/logo.png')
+
+  // 缓存写入与读取都会剔除恶意 favicon / logo
+  const storage = createStorage()
+  persistSplashBranding(
+    {
+      site_name: '星辰云',
+      site_logo: '//evil.example/logo.png',
+      site_favicon: 'data:image/svg+xml;base64,PHN2Zz4=',
+    },
+    storage,
+  )
+  assert.deepEqual(readSplashBranding(storage), { site_name: '星辰云' })
+
+  const tampered = createStorage({
+    [SPLASH_BRANDING_STORAGE_KEY]: JSON.stringify({
+      site_name: '星辰云',
+      site_favicon: 'https://user@evil.example/favicon.ico',
+    }),
+  })
+  assert.deepEqual(readSplashBranding(tampered), { site_name: '星辰云' })
+
+  // 双端 index.html 的首帧注入脚本都必须含安全光栅位图 data: 与协议相对校验
+  for (const relPath of ['../../frontend-user-v3-www/index.html', '../../frontend-user-v4-console/index.html']) {
+    const html = readFileSync(fileURLToPath(new URL(relPath, import.meta.url)), 'utf8')
+    assert.ok(html.includes('image\\/(?:png|jpeg|gif|webp|x-icon);base64,'), `${relPath} 必须限制 data: favicon 为安全光栅位图`)
+    assert.ok(html.includes('!parsed.username && !parsed.password'), `${relPath} 必须拒绝带凭据的 favicon URL`)
+  }
 }
 
 console.log('shared splash branding tests passed')

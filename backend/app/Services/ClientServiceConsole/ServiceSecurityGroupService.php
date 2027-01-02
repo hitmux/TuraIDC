@@ -5,14 +5,15 @@ declare(strict_types=1);
 namespace App\Services\ClientServiceConsole;
 
 use App\Exceptions\BusinessException;
-use App\Models\OperationLog;
 use App\Models\Service;
 use App\Models\Supplier;
 use App\Models\User;
 use App\Services\System\OperationLogService;
 use App\Services\Upstream\Contracts\ProvidesInstanceSecurityGroups;
 use App\Support\SensitiveDataSanitizer;
+use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
 /**
@@ -39,6 +40,8 @@ class ServiceSecurityGroupService
     private const QZMF_SECURITY_GROUP_ID = 1;
 
     private const SECURITY_GROUP_MODULE_KEYWORDS = ['安全组', '安全', 'securitygroup', 'security_group', 'security-group', 'security', 'secgroup', 'firewall', 'acl'];
+
+    private const OWNED_SECURITY_GROUP_IDS_KEY = 'owned_security_group_ids';
 
     public function __construct(
         private readonly OperationLogService $operationLogService,
@@ -173,21 +176,66 @@ class ServiceSecurityGroupService
         throw_if(! $this->transformService->canExecuteConsoleActions($service), new BusinessException('当前实例状态不支持该操作', 42200));
 
         $name = trim((string) ($data['name'] ?? ''));
-        $this->assertSecurityGroupNameAvailable($service, $name);
+        $description = trim((string) ($data['description'] ?? ''));
+        $initialContext = $this->resolveSecurityGroupContext($service, true);
+        $supplierId = (int) ($initialContext['supplier_id'] ?? ($initialContext['supplier']->id ?? 0));
 
-        $result = $this->callSecurityGroupAction($service, 'createSecurityGroup', [
-            'name' => $name,
-            'description' => trim((string) ($data['description'] ?? '')),
-        ], '创建安全组');
-        $this->forgetSecurityGroupContextCache($service);
+        $executeCreate = function () use ($service, $name, $description, $initialContext): array {
+            $beforeContext = $this->resolveSecurityGroupContext($service, true);
+            $this->assertSecurityGroupNameAvailableInContext($beforeContext, $name);
+            $beforeIds = $this->extractSecurityGroupIdsFromContext($beforeContext);
 
+            $result = $this->callSecurityGroupAction($service, 'createSecurityGroup', [
+                'name' => $name,
+                'description' => $description,
+            ], '创建安全组', $beforeContext);
+            $this->forgetSecurityGroupContextCache($service);
+
+            $directIds = $this->extractCreatedSecurityGroupIdsFromResponse($result['response']);
+            $afterIds = [];
+            if (($beforeContext['mode'] ?? '') !== 'instance') {
+                try {
+                    $afterContext = $this->resolveSecurityGroupContext($service, true);
+                    $afterIds = $this->extractSecurityGroupIdsFromContext($afterContext);
+                } catch (\Throwable) {
+                    $afterIds = [];
+                }
+            }
+
+            $diffIds = array_values(array_diff($afterIds, $beforeIds));
+            $newOwnedIds = $this->normalizePositiveIntIds(array_merge($directIds, $diffIds));
+            if ($newOwnedIds !== []) {
+                $this->recordOwnedSecurityGroupIds($service, $newOwnedIds);
+            }
+
+            return [
+                'result' => $result,
+                'created_ids' => $newOwnedIds,
+                'host_id' => $result['context']['host_id'] ?? ($initialContext['host_id'] ?? 0),
+            ];
+        };
+
+        if ($supplierId > 0) {
+            try {
+                $outcome = Cache::lock("lock:security_group:create:supplier:{$supplierId}", 15)
+                    ->block(5, $executeCreate);
+            } catch (LockTimeoutException) {
+                throw new BusinessException('安全组创建中，请稍后重试', 42200);
+            }
+        } else {
+            $outcome = $executeCreate();
+        }
+
+        $result = $outcome['result'];
+        $createdIds = $outcome['created_ids'];
         $message = trim((string) ($result['response']['msg'] ?? '')) ?: '安全组创建成功';
         $this->operationLogService->writeServiceConsoleLog($service, 'service.console.security_group.create', [
             'category' => 'security_group',
             'summary' => '创建安全组',
-            'host_id' => $result['context']['host_id'] ?? 0,
-            'group_name' => trim((string) ($data['name'] ?? '')),
-            'description' => trim((string) ($data['description'] ?? '')),
+            'host_id' => $outcome['host_id'],
+            'group_id' => $createdIds[0] ?? 0,
+            'group_name' => $name,
+            'description' => $description,
             'message' => $message,
         ], $context);
 
@@ -204,6 +252,12 @@ class ServiceSecurityGroupService
         throw_if(! $this->transformService->canExecuteConsoleActions($service), new BusinessException('当前实例状态不支持该操作', 42200));
 
         $securityGroupContext = $this->assertSecurityGroupVisibleToCurrentHost($service, $groupId);
+        $targetGroup = collect((array) ($securityGroupContext['groups'] ?? []))
+            ->first(fn ($item): bool => is_array($item) && (int) ($item['id'] ?? 0) === $groupId);
+        throw_if(
+            is_array($targetGroup) && (bool) ($targetGroup['is_applied'] ?? false),
+            new BusinessException('该安全组已应用到当前实例，无需重复应用', 42200)
+        );
 
         // 原生与 HTML 两条通道统一由分派器处理：原生走驱动方法，custom 走原表单提交。
         $result = $this->callSecurityGroupAction(
@@ -247,6 +301,7 @@ class ServiceSecurityGroupService
             '删除安全组',
             $securityGroupContext
         );
+        $this->removeOwnedSecurityGroupId($service, $groupId);
         $this->forgetSecurityGroupContextCache($service);
 
         $message = trim((string) ($result['response']['msg'] ?? '')) ?: '安全组已删除';
@@ -858,6 +913,18 @@ class ServiceSecurityGroupService
         }
 
         $context = $this->resolveSecurityGroupContext($service, true);
+        $this->assertSecurityGroupNameAvailableInContext($context, $name);
+    }
+
+    /**
+     * @param  array<string, mixed>  $context
+     */
+    private function assertSecurityGroupNameAvailableInContext(array $context, string $name): void
+    {
+        if ($name === '') {
+            return;
+        }
+
         $normalizedName = $this->normalizeKeywordText($name);
         $groups = (array) ($context['raw_groups'] ?? []);
         if ($groups === []) {
@@ -951,33 +1018,15 @@ class ServiceSecurityGroupService
 
     private function isSecurityGroupBoundToBindings(array $bindings, int $groupId, array $availableGroups = []): bool
     {
+        unset($availableGroups);
         if ($groupId <= 0) {
             return false;
         }
 
-        $boundIds = array_values(array_filter(
-            array_map(static fn ($value) => (int) $value, (array) ($bindings['ids'] ?? [])),
-            static fn (int $value) => $value > 0
-        ));
+        // 严格只以持久化不可变数字 security_group_id 判权，彻底杜绝按名称碰撞越权与日志清理锁死。
+        $boundIds = $this->normalizePositiveIntIds((array) ($bindings['ids'] ?? []));
 
-        if (in_array($groupId, $boundIds, true)) {
-            return true;
-        }
-
-        $boundNames = array_values(array_filter(
-            array_map(fn ($value) => $this->normalizeKeywordText((string) $value), (array) ($bindings['names'] ?? [])),
-            static fn (string $value) => $value !== ''
-        ));
-        if ($boundNames === []) {
-            return false;
-        }
-
-        $groupName = $this->resolveSecurityGroupName($availableGroups, $groupId);
-        if ($groupName === '') {
-            return false;
-        }
-
-        return in_array($this->normalizeKeywordText($groupName), $boundNames, true);
+        return in_array($groupId, $boundIds, true);
     }
 
     private function isSecurityGroupModule(array $module): bool
@@ -1335,35 +1384,21 @@ class ServiceSecurityGroupService
             return [];
         }
 
+        // 严格仅以持久化数字 ID 集合判权，绝不按名称匹配授权。
         $ownedIds = array_fill_keys(
-            array_values(array_filter(
-                array_map(static fn ($value) => (int) $value, (array) ($ownedBindings['ids'] ?? [])),
-                static fn (int $value) => $value > 0
-            )),
-            true
-        );
-        $ownedNames = array_fill_keys(
-            array_values(array_filter(
-                array_map(fn ($value) => $this->normalizeKeywordText((string) $value), (array) ($ownedBindings['names'] ?? [])),
-                static fn (string $value) => $value !== ''
-            )),
+            $this->normalizePositiveIntIds((array) ($ownedBindings['ids'] ?? [])),
             true
         );
 
-        return array_values(array_map(function (array $group) use ($ownedIds, $ownedNames): array {
-            // 用户拥有的安全组，应允许删除和应用
+        return array_values(array_map(function (array $group) use ($ownedIds): array {
             $groupId = (int) ($group['id'] ?? 0);
-            $normalizedName = $this->normalizeKeywordText((string) ($group['name'] ?? ''));
-            $isOwned = ($groupId > 0 && isset($ownedIds[$groupId])) || ($normalizedName !== '' && isset($ownedNames[$normalizedName]));
+            $isOwned = $groupId > 0 && isset($ownedIds[$groupId]);
             $isApplied = (bool) ($group['is_applied'] ?? false);
 
             if ($isOwned) {
-                // 强制启用删除和应用权限（上游HTML解析可能失败）
                 $group['can_delete'] = true;
                 $group['can_apply'] = true;
-                // 已应用的安全组不能重复应用
                 $group['apply_disabled'] = $isApplied;
-                // 删除不限制（上游会判断是否允许删除已应用的安全组）
                 $group['delete_disabled'] = false;
                 if (empty($group['delete_text'])) {
                     $group['delete_text'] = '删除';
@@ -1374,104 +1409,177 @@ class ServiceSecurityGroupService
             }
 
             return $group;
-        }, array_filter($groups, function (array $group) use ($ownedIds, $ownedNames): bool {
+        }, array_filter($groups, function (array $group) use ($ownedIds): bool {
             if ((bool) ($group['is_applied'] ?? false)) {
                 return true;
             }
 
             $groupId = (int) ($group['id'] ?? 0);
-            if ($groupId > 0 && isset($ownedIds[$groupId])) {
-                return true;
-            }
 
-            $normalizedName = $this->normalizeKeywordText((string) ($group['name'] ?? ''));
-
-            return $normalizedName !== '' && isset($ownedNames[$normalizedName]);
+            return $groupId > 0 && isset($ownedIds[$groupId]);
         })));
     }
 
+    /**
+     * 读取持久化在 services.provision_data['owned_security_group_ids'] 的租户安全组归属 ID 列表。
+     * 不再依赖 OperationLog 或安全组名称反推归属。
+     *
+     * @return array{ids: list<int>}
+     */
     private function resolveOwnedSecurityGroupBindingsForService(Service $service): array
     {
-        $hostId = $this->resolveSecurityGroupBindingHostId($service);
-        if ($hostId <= 0) {
-            return ['ids' => [], 'names' => []];
-        }
-
-        $logs = OperationLog::query()
-            ->where('module', 'service')
-            ->whereIn('action', [
-                'service.console.security_group.create',
-                'service.console.security_group.apply',
-                'service.console.security_group.delete',
-            ])
-            ->where('context->host_id', $hostId)
-            // 归属判定必须限定在「当前服务」自身的操作日志上（写入侧
-            // OperationLogService::writeServiceConsoleLog 的 detail 固定携带 service_id）。
-            // 同一上游主机可能被多个本地服务（不同用户）绑定，若只按 host_id 反推，
-            // 其他用户创建的安全组会进入本服务的 owned 集合，造成跨用户删除/应用。
-            ->where('context->service_id', (int) $service->id)
-            ->orderBy('created_at')
-            ->orderBy('id')
-            ->get(['action', 'context']);
-
-        return $this->collectOwnedSecurityGroupBindingsFromLogs($logs, $hostId);
-    }
-
-    private function collectOwnedSecurityGroupBindingsFromLogs(iterable $logs, int $hostId): array
-    {
-        if ($hostId <= 0) {
-            return ['ids' => [], 'names' => []];
-        }
-
-        $ownedIds = [];
-        $ownedNames = [];
-
-        foreach ($logs as $log) {
-            $detail = is_array($log)
-                ? (array) ($log['detail'] ?? $log['context'] ?? [])
-                : (array) ($log->detail ?? []);
-            if ((int) ($detail['host_id'] ?? 0) !== $hostId) {
-                continue;
-            }
-
-            $action = is_array($log) ? (string) ($log['action'] ?? '') : (string) ($log->action ?? '');
-            $groupId = (int) ($detail['group_id'] ?? 0);
-            $normalizedName = $this->normalizeKeywordText((string) ($detail['group_name'] ?? ''));
-
-            if ($action === 'service.console.security_group.delete') {
-                if ($groupId > 0) {
-                    unset($ownedIds[$groupId]);
-                }
-                if ($normalizedName !== '') {
-                    unset($ownedNames[$normalizedName]);
-                }
-
-                continue;
-            }
-
-            if ($groupId > 0) {
-                $ownedIds[$groupId] = true;
-            }
-            if ($normalizedName !== '') {
-                $ownedNames[$normalizedName] = true;
-            }
-        }
-
         return [
-            'ids' => array_map('intval', array_keys($ownedIds)),
-            'names' => array_map('strval', array_keys($ownedNames)),
+            'ids' => $this->readOwnedSecurityGroupIds($service),
         ];
     }
 
-    private function resolveSecurityGroupBindingHostId(Service $service): int
+    /**
+     * @return list<int>
+     */
+    private function readOwnedSecurityGroupIds(Service $service): array
     {
-        try {
-            [, $hostId] = $this->detailService->resolveManagedSupplierAndHost($service);
-
-            return (int) $hostId;
-        } catch (\Throwable) {
-            return 0;
+        $provisionData = is_array($service->provision_data ?? null) ? $service->provision_data : [];
+        if ($service->exists && (int) $service->getKey() > 0) {
+            $fresh = Service::query()->whereKey((int) $service->getKey())->first(['id', 'provision_data']);
+            if ($fresh instanceof Service && is_array($fresh->provision_data ?? null)) {
+                $provisionData = $fresh->provision_data;
+            }
         }
+
+        return $this->normalizePositiveIntIds((array) ($provisionData[self::OWNED_SECURITY_GROUP_IDS_KEY] ?? []));
+    }
+
+    /**
+     * @param  list<int>  $newIds
+     */
+    private function recordOwnedSecurityGroupIds(Service $service, array $newIds): void
+    {
+        $newIds = $this->normalizePositiveIntIds($newIds);
+        if ($newIds === []) {
+            return;
+        }
+
+        if ($service->exists && (int) $service->getKey() > 0) {
+            DB::transaction(function () use ($service, $newIds): void {
+                $locked = Service::query()->lockForUpdate()->find((int) $service->getKey());
+                if (! $locked instanceof Service) {
+                    return;
+                }
+
+                $provisionData = is_array($locked->provision_data ?? null) ? $locked->provision_data : [];
+                $existing = $this->normalizePositiveIntIds((array) ($provisionData[self::OWNED_SECURITY_GROUP_IDS_KEY] ?? []));
+                $merged = $this->normalizePositiveIntIds(array_merge($existing, $newIds));
+                $provisionData[self::OWNED_SECURITY_GROUP_IDS_KEY] = $merged;
+
+                $locked->forceFill(['provision_data' => $provisionData])->save();
+                $service->setAttribute('provision_data', $provisionData);
+            });
+
+            return;
+        }
+
+        $provisionData = is_array($service->provision_data ?? null) ? $service->provision_data : [];
+        $existing = $this->normalizePositiveIntIds((array) ($provisionData[self::OWNED_SECURITY_GROUP_IDS_KEY] ?? []));
+        $provisionData[self::OWNED_SECURITY_GROUP_IDS_KEY] = $this->normalizePositiveIntIds(array_merge($existing, $newIds));
+        $service->setAttribute('provision_data', $provisionData);
+    }
+
+    private function removeOwnedSecurityGroupId(Service $service, int $groupId): void
+    {
+        if ($groupId <= 0) {
+            return;
+        }
+
+        if ($service->exists && (int) $service->getKey() > 0) {
+            DB::transaction(function () use ($service, $groupId): void {
+                $locked = Service::query()->lockForUpdate()->find((int) $service->getKey());
+                if (! $locked instanceof Service) {
+                    return;
+                }
+
+                $provisionData = is_array($locked->provision_data ?? null) ? $locked->provision_data : [];
+                $existing = $this->normalizePositiveIntIds((array) ($provisionData[self::OWNED_SECURITY_GROUP_IDS_KEY] ?? []));
+                $provisionData[self::OWNED_SECURITY_GROUP_IDS_KEY] = array_values(array_filter(
+                    $existing,
+                    static fn (int $id): bool => $id !== $groupId
+                ));
+
+                $locked->forceFill(['provision_data' => $provisionData])->save();
+                $service->setAttribute('provision_data', $provisionData);
+            });
+
+            return;
+        }
+
+        $provisionData = is_array($service->provision_data ?? null) ? $service->provision_data : [];
+        $existing = $this->normalizePositiveIntIds((array) ($provisionData[self::OWNED_SECURITY_GROUP_IDS_KEY] ?? []));
+        $provisionData[self::OWNED_SECURITY_GROUP_IDS_KEY] = array_values(array_filter(
+            $existing,
+            static fn (int $id): bool => $id !== $groupId
+        ));
+        $service->setAttribute('provision_data', $provisionData);
+    }
+
+    /**
+     * @param  array<string, mixed>  $context
+     * @return list<int>
+     */
+    private function extractSecurityGroupIdsFromContext(array $context): array
+    {
+        $rows = (array) ($context['raw_groups'] ?? []);
+        if ($rows === []) {
+            $rows = (array) ($context['groups'] ?? []);
+        }
+
+        $ids = [];
+        foreach ($rows as $row) {
+            if (! is_array($row)) {
+                continue;
+            }
+            $id = (int) (($row['id'] ?? $row['security_group_id'] ?? 0) ?: 0);
+            if ($id > 0) {
+                $ids[] = $id;
+            }
+        }
+
+        return $this->normalizePositiveIntIds($ids);
+    }
+
+    /**
+     * @param  array<string, mixed>  $response
+     * @return list<int>
+     */
+    private function extractCreatedSecurityGroupIdsFromResponse(array $response): array
+    {
+        $candidates = [
+            data_get($response, 'data.id'),
+            data_get($response, 'data.security_group_id'),
+            data_get($response, 'data.group_id'),
+            $response['id'] ?? null,
+            $response['security_group_id'] ?? null,
+            $response['group_id'] ?? null,
+        ];
+
+        $ids = [];
+        foreach ($candidates as $candidate) {
+            if (is_numeric($candidate) && (int) $candidate > 0) {
+                $ids[] = (int) $candidate;
+            }
+        }
+
+        return $this->normalizePositiveIntIds($ids);
+    }
+
+    /**
+     * @param  array<int, mixed>  $values
+     * @return list<int>
+     */
+    private function normalizePositiveIntIds(array $values): array
+    {
+        return array_values(array_unique(array_filter(
+            array_map(static fn (mixed $value): int => is_numeric($value) ? (int) $value : 0, $values),
+            static fn (int $value): bool => $value > 0
+        )));
     }
 
     private function extractSecurityGroupRowActions(\DOMXPath $xpath, \DOMNode $row): array

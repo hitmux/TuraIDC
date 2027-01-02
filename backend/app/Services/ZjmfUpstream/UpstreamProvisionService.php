@@ -14,6 +14,9 @@ use App\Models\User;
 use App\Services\ClientServiceConsole\ServicePowerService;
 use App\Services\ClientServiceConsole\ServiceVncService;
 use App\Services\Provisioning\ProvisionService;
+use Illuminate\Contracts\Cache\LockTimeoutException;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
 /**
@@ -53,9 +56,7 @@ class UpstreamProvisionService
 
         return match ($func) {
             'create' => $this->create($service),
-            'suspend' => app(DownstreamLifecycleService::class)->execute($user, (int) $service->id, 'suspend', $data),
-            'unsuspend' => app(DownstreamLifecycleService::class)->execute($user, (int) $service->id, 'unsuspend', $data),
-            'terminate' => app(DownstreamLifecycleService::class)->execute($user, (int) $service->id, 'terminate', $data),
+            'suspend', 'unsuspend', 'terminate' => $this->executeLifecycleWithRenewLock($user, (int) $service->id, $func, $data),
 
             // 电源动作：动作键与 ClientServiceConsoleService::POWER_ACTIONS 一致
             'on', 'off', 'reboot', 'hard_off', 'hard_reboot' => $this->powerAction($service, $func),
@@ -277,49 +278,95 @@ class UpstreamProvisionService
     }
 
     /**
+     * 与 ServiceRenewService 共享 lock:renew:service:{id}，防止上游生命周期操作与续费并发竞态；
+     * 上游同步与行锁校验由 DownstreamLifecycleService 统一执行并 fail-closed。
+     *
+     * @param  array<string, mixed>  $data
+     * @return array{status:int,msg:string}
+     */
+    private function executeLifecycleWithRenewLock(User $user, int $serviceId, string $action, array $data): array
+    {
+        try {
+            return Cache::lock("lock:renew:service:{$serviceId}", 180)
+                ->block(5, fn (): array => app(DownstreamLifecycleService::class)->execute($user, $serviceId, $action, $data));
+        } catch (LockTimeoutException) {
+            return ['status' => 400, 'msg' => '服务正在续费或执行生命周期操作，请稍后再试'];
+        }
+    }
+
+    /**
      * @return array{status:int,msg:string}
      */
     private function create(Service $service): array
     {
-        $status = (int) $service->status;
-
-        if ($status === ServiceStatus::ACTIVE) {
-            return ['status' => 200, 'msg' => '服务已开通'];
-        }
-
-        // 仅允许「开通中」的服务被 create 指令开通。
-        // 暂停(SUSPENDED)/到期(EXPIRED)/取消(CANCELLED)的服务不可用该指令复活，避免免费续期与复活已取消服务。
-        if ($status !== ServiceStatus::PENDING) {
-            return ['status' => 400, 'msg' => '服务状态不支持开通'];
-        }
-
-        // 严格白名单校验：必须存在已支付账单；若关联订单存在，订单也必须处于已支付状态，
-        // 防止未支付、逾期、已取消或已退款账单/订单借由上游 create 指令免费开通服务。
-        $invoice = $service->invoice;
-        if (! $invoice instanceof Invoice) {
-            return ['status' => 400, 'msg' => '服务缺少关联账单'];
-        }
-
-        if ((int) $invoice->status !== InvoiceStatus::PAID) {
-            return ['status' => 400, 'msg' => '账单未支付，无法开通'];
-        }
-
-        $order = $service->order;
-        if ($order instanceof Order && (int) $order->status !== OrderStatus::PAID) {
-            return ['status' => 400, 'msg' => '订单状态未支付，无法开通'];
-        }
-
         try {
-            $this->provisioning->processPaidInvoice($invoice);
-        } catch (\Throwable $exception) {
-            Log::warning('[zjmf-upstream] 开通失败', [
-                'service_id' => (int) $service->id,
-                'error' => $exception->getMessage(),
-            ]);
+            return Cache::lock("lock:renew:service:{$service->id}", 60)->block(5, function () use ($service): array {
+                $validation = DB::transaction(function () use ($service): array {
+                    $lockedService = Service::query()->lockForUpdate()->find((int) $service->id);
+                    if (! $lockedService instanceof Service) {
+                        return ['error' => ['status' => 400, 'msg' => '服务不存在']];
+                    }
 
-            return ['status' => 400, 'msg' => $exception->getMessage()];
+                    $status = (int) $lockedService->status;
+
+                    if ($status === ServiceStatus::ACTIVE) {
+                        return ['done' => ['status' => 200, 'msg' => '服务已开通']];
+                    }
+
+                    // 仅允许「开通中」的服务被 create 指令开通。
+                    // 暂停(SUSPENDED)/到期(EXPIRED)/取消(CANCELLED)的服务不可用该指令复活，避免免费续期与复活已取消服务。
+                    if ($status !== ServiceStatus::PENDING) {
+                        return ['error' => ['status' => 400, 'msg' => '服务状态不支持开通']];
+                    }
+
+                    // 严格白名单校验：必须存在已支付账单；若关联订单存在，订单也必须处于已支付状态，
+                    // 防止未支付、逾期、已取消或已退款账单/订单借由上游 create 指令免费开通服务。
+                    $invoice = (int) ($lockedService->invoice_id ?? 0) > 0
+                        ? Invoice::query()->lockForUpdate()->find((int) $lockedService->invoice_id)
+                        : $lockedService->invoice()->lockForUpdate()->first();
+                    if (! $invoice instanceof Invoice) {
+                        return ['error' => ['status' => 400, 'msg' => '服务缺少关联账单']];
+                    }
+
+                    if ((int) $invoice->status !== InvoiceStatus::PAID) {
+                        return ['error' => ['status' => 400, 'msg' => '账单未支付，无法开通']];
+                    }
+
+                    $order = (int) ($lockedService->order_id ?? 0) > 0
+                        ? Order::query()->lockForUpdate()->find((int) $lockedService->order_id)
+                        : $lockedService->order()->lockForUpdate()->first();
+                    if ($order instanceof Order && (int) $order->status !== OrderStatus::PAID) {
+                        return ['error' => ['status' => 400, 'msg' => '订单状态未支付，无法开通']];
+                    }
+
+                    return ['invoice' => $invoice];
+                });
+
+                if (isset($validation['done'])) {
+                    return $validation['done'];
+                }
+                if (isset($validation['error'])) {
+                    return $validation['error'];
+                }
+
+                /** @var Invoice $invoice */
+                $invoice = $validation['invoice'];
+
+                try {
+                    $this->provisioning->processPaidInvoice($invoice);
+                } catch (\Throwable $exception) {
+                    Log::warning('[zjmf-upstream] 开通失败', [
+                        'service_id' => (int) $service->id,
+                        'error' => $exception->getMessage(),
+                    ]);
+
+                    return ['status' => 400, 'msg' => $exception->getMessage()];
+                }
+
+                return ['status' => 200, 'msg' => '开通指令已受理'];
+            });
+        } catch (LockTimeoutException) {
+            return ['status' => 400, 'msg' => '服务正在续费或执行生命周期操作，请稍后再试'];
         }
-
-        return ['status' => 200, 'msg' => '开通指令已受理'];
     }
 }

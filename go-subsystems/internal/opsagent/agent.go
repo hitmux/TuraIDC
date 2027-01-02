@@ -16,7 +16,11 @@ import (
 	"github.com/caokai674/TuraIDC/go-subsystems/pkg/logx"
 )
 
-const maxProbeBodyDrainBytes = 64 * 1024
+const (
+	maxProbeBodyDrainBytes = 64 * 1024
+	maxResponseHeaderBytes = 64 << 10 // 64 KiB cap on upstream HTTP response headers
+	maxServerHeaderBytes   = 16 << 10 // 16 KiB cap on inbound HTTP request headers
+)
 
 // ProbeResult captures one HTTP probe execution.
 type ProbeResult struct {
@@ -111,10 +115,11 @@ func NewAgent(cfg Config, logger *slog.Logger, opts ...Option) (*Agent, error) {
 	}
 
 	transport := &http.Transport{
-		Proxy:               nil,
-		MaxIdleConns:        8,
-		MaxIdleConnsPerHost: 4,
-		IdleConnTimeout:     60 * time.Second,
+		Proxy:                  nil,
+		MaxResponseHeaderBytes: maxResponseHeaderBytes,
+		MaxIdleConns:           8,
+		MaxIdleConnsPerHost:    4,
+		IdleConnTimeout:        60 * time.Second,
 	}
 
 	noRedirect := func(_ *http.Request, _ []*http.Request) error {
@@ -323,6 +328,40 @@ func (a *Agent) finishProbe(res *ProbeResult) {
 	)
 }
 
+func (a *Agent) newMetricsServer() *http.Server {
+	return &http.Server{
+		Handler:           a.metrics.Handler(),
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      10 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    maxServerHeaderBytes,
+	}
+}
+
+func (a *Agent) runSafely(worker string, fn func()) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			a.logger.Error("ops_agent_worker_panic",
+				"worker", worker,
+				"panic", sanitizePanicValue(rec),
+			)
+		}
+	}()
+	fn()
+}
+
+func sanitizePanicValue(rec any) string {
+	switch v := rec.(type) {
+	case error:
+		return logx.SanitizeURLError(v)
+	case string:
+		return logx.SanitizeURLError(errors.New(v))
+	default:
+		return logx.SanitizeURLError(fmt.Errorf("%v", v))
+	}
+}
+
 // Run starts the metrics/health server, probe loop, and optional log archive
 // loop, blocking until ctx is canceled or a fatal error occurs.
 func (a *Agent) Run(ctx context.Context) error {
@@ -335,15 +374,20 @@ func (a *Agent) Run(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("opsagent: listen metrics %s: %w", a.cfg.MetricsAddr, err)
 		}
-		metricsServer = &http.Server{
-			Handler:           a.metrics.Handler(),
-			ReadHeaderTimeout: 5 * time.Second,
-		}
+		metricsServer = a.newMetricsServer()
 	}
 
 	errCh := make(chan error, 1)
 	if metricsServer != nil {
 		go func() {
+			defer func() {
+				if rec := recover(); rec != nil {
+					a.logger.Error("ops_agent_worker_panic",
+						"worker", "metrics_server",
+						"panic", sanitizePanicValue(rec),
+					)
+				}
+			}()
 			if serveErr := metricsServer.Serve(metricsLn); serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
 				errCh <- fmt.Errorf("opsagent: metrics server: %w", serveErr)
 			}
@@ -369,7 +413,17 @@ func (a *Agent) Run(ctx context.Context) error {
 	loopWg.Add(1)
 	go func() {
 		defer loopWg.Done()
-		a.ProbeOnce(loopCtx)
+		defer func() {
+			if rec := recover(); rec != nil {
+				a.logger.Error("ops_agent_worker_panic",
+					"worker", "probe_loop",
+					"panic", sanitizePanicValue(rec),
+				)
+			}
+		}()
+		a.runSafely("probe", func() {
+			a.ProbeOnce(loopCtx)
+		})
 
 		ticker := time.NewTicker(a.cfg.ProbeInterval)
 		defer ticker.Stop()
@@ -378,7 +432,9 @@ func (a *Agent) Run(ctx context.Context) error {
 			case <-loopCtx.Done():
 				return
 			case <-ticker.C:
-				a.ProbeOnce(loopCtx)
+				a.runSafely("probe", func() {
+					a.ProbeOnce(loopCtx)
+				})
 			}
 		}
 	}()
@@ -388,6 +444,14 @@ func (a *Agent) Run(ctx context.Context) error {
 		loopWg.Add(1)
 		go func() {
 			defer loopWg.Done()
+			defer func() {
+				if rec := recover(); rec != nil {
+					a.logger.Error("ops_agent_worker_panic",
+						"worker", "archive_loop",
+						"panic", sanitizePanicValue(rec),
+					)
+				}
+			}()
 			ticker := time.NewTicker(a.cfg.LogArchiveInterval)
 			defer ticker.Stop()
 			for {
@@ -395,9 +459,11 @@ func (a *Agent) Run(ctx context.Context) error {
 				case <-loopCtx.Done():
 					return
 				case <-ticker.C:
-					if _, archErr := a.ArchiveOnce(loopCtx); archErr != nil && !errors.Is(archErr, context.Canceled) {
-						a.logger.Warn("ops_agent_archive_pass_failed", "error", archErr.Error())
-					}
+					a.runSafely("archive", func() {
+						if _, archErr := a.ArchiveOnce(loopCtx); archErr != nil && !errors.Is(archErr, context.Canceled) {
+							a.logger.Warn("ops_agent_archive_pass_failed", "error", archErr.Error())
+						}
+					})
 				}
 			}
 		}()
@@ -408,6 +474,14 @@ func (a *Agent) Run(ctx context.Context) error {
 		loopWg.Add(1)
 		go func() {
 			defer loopWg.Done()
+			defer func() {
+				if rec := recover(); rec != nil {
+					a.logger.Error("ops_agent_worker_panic",
+						"worker", "flush_ip_ban_loop",
+						"panic", sanitizePanicValue(rec),
+					)
+				}
+			}()
 			ticker := time.NewTicker(a.cfg.FlushIPBanInterval)
 			defer ticker.Stop()
 			for {
@@ -415,9 +489,11 @@ func (a *Agent) Run(ctx context.Context) error {
 				case <-loopCtx.Done():
 					return
 				case <-ticker.C:
-					if flushErr := a.FlushIPBanHitsOnce(loopCtx); flushErr != nil && !errors.Is(flushErr, context.Canceled) {
-						a.logger.Warn("ops_agent_ip_ban_flush_failed", "error", logx.SanitizeURLError(flushErr))
-					}
+					a.runSafely("flush_ip_ban", func() {
+						if flushErr := a.FlushIPBanHitsOnce(loopCtx); flushErr != nil && !errors.Is(flushErr, context.Canceled) {
+							a.logger.Warn("ops_agent_ip_ban_flush_failed", "error", logx.SanitizeURLError(flushErr))
+						}
+					})
 				}
 			}
 		}()

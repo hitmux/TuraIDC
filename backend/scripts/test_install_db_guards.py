@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 import install_db
 import migrate_dump_strip
+import migrate_legacy_dump
 import reset_init_and_migrate_idc_dump
 
 
@@ -261,6 +262,105 @@ class InstallDbGuardTest(unittest.TestCase):
             )
             self.assertEqual(dry.returncode, 0, dry.stderr)
             self.assertFalse((Path(tmpdir) / "legacy_filtered.sql").exists())
+
+    def test_install_db_uses_0600_defaults_extra_file_and_never_sets_mysql_pwd(self):
+        captured: dict[str, object] = {}
+
+        def fake_run_command(args, *, cwd=None, env=None, dry_run=False, capture=False):
+            captured["args"] = list(args)
+            captured["env"] = dict(env or {})
+            defaults_arg = next((a for a in args if a.startswith("--defaults-extra-file=")), None)
+            self.assertIsNotNone(defaults_arg)
+            assert defaults_arg is not None
+            defaults_path = Path(defaults_arg.split("=", 1)[1])
+            captured["defaults_path"] = defaults_path
+            self.assertTrue(defaults_path.is_file())
+            if hasattr(os, "fchmod"):
+                self.assertEqual(stat.S_IMODE(defaults_path.stat().st_mode), 0o600)
+            captured["defaults_content"] = defaults_path.read_text(encoding="utf-8")
+            return subprocess.CompletedProcess(args=args, returncode=0, stdout="8.4.0\n", stderr="")
+
+        base_args = install_db.mysql_args("dbuser", "127.0.0.1", "3306", "")
+        with (
+            patch.dict(os.environ, {"MYSQL_PWD": "leaked-from-parent"}),
+            patch.object(install_db, "run_command", side_effect=fake_run_command),
+        ):
+            value = install_db.query_mysql_value(base_args, 'p@ss"\\word', "SELECT VERSION();")
+
+        self.assertEqual(value, "8.4.0")
+        args_used = captured["args"]
+        assert isinstance(args_used, list)
+        self.assertTrue(args_used[1].startswith("--defaults-extra-file="))
+        self.assertNotIn("MYSQL_PWD", captured["env"])
+        self.assertEqual(captured["defaults_content"], '[client]\npassword="p@ss\\"\\\\word"\n')
+        defaults_path = captured["defaults_path"]
+        assert isinstance(defaults_path, Path)
+        self.assertFalse(defaults_path.exists())
+
+    def test_install_db_cleans_up_defaults_extra_file_on_error_and_rejects_newlines(self):
+        created_path: list[Path] = []
+
+        def failing_run_command(args, **kwargs):
+            defaults_arg = next(a for a in args if a.startswith("--defaults-extra-file="))
+            created_path.append(Path(defaults_arg.split("=", 1)[1]))
+            raise install_db.InstallDbError("simulated failure")
+
+        base_args = install_db.mysql_args("dbuser", "127.0.0.1", "3306", "")
+        with patch.object(install_db, "run_command", side_effect=failing_run_command):
+            with self.assertRaises(install_db.InstallDbError):
+                install_db.run_mysql_sql(base_args, "secret", "SELECT 1;", dry_run=False)
+
+        self.assertEqual(len(created_path), 1)
+        self.assertFalse(created_path[0].exists())
+
+        with self.assertRaises(install_db.InstallDbError):
+            with install_db.mysql_defaults_extra_file("bad\npassword"):
+                pass
+
+    def test_migrate_legacy_dump_uses_0600_defaults_extra_file_and_strips_mysql_pwd(self):
+        captured: dict[str, object] = {}
+
+        def fake_run_command(args, *, env=None, stdin_path=None, capture=False):
+            captured["args"] = list(args)
+            captured["env"] = dict(env or {})
+            defaults_arg = next((a for a in args if a.startswith("--defaults-extra-file=")), None)
+            self.assertIsNotNone(defaults_arg)
+            assert defaults_arg is not None
+            defaults_path = Path(defaults_arg.split("=", 1)[1])
+            captured["defaults_path"] = defaults_path
+            self.assertTrue(defaults_path.is_file())
+            if hasattr(os, "fchmod"):
+                self.assertEqual(stat.S_IMODE(defaults_path.stat().st_mode), 0o600)
+            captured["defaults_content"] = defaults_path.read_text(encoding="utf-8")
+            return subprocess.CompletedProcess(args=args, returncode=0, stdout="1\n", stderr="")
+
+        config = migrate_legacy_dump.DbConfig(
+            host="127.0.0.1",
+            port="3306",
+            database="turaidc",
+            username="dbuser",
+            password="".join(["mig", '"', "\\", "example"]),
+            socket="",
+        )
+        with (
+            patch.dict(os.environ, {"MYSQL_PWD": "leaked-from-parent"}),
+            patch.object(migrate_legacy_dump, "run_command", side_effect=fake_run_command),
+        ):
+            rows = migrate_legacy_dump.query_rows(config, "SELECT 1;")
+
+        self.assertEqual(rows, [["1"]])
+        args_used = captured["args"]
+        assert isinstance(args_used, list)
+        self.assertTrue(args_used[1].startswith("--defaults-extra-file="))
+        self.assertNotIn("MYSQL_PWD", captured["env"])
+        self.assertEqual(captured["defaults_content"], '[client]\npassword="mig\\"\\\\example"\n')
+        defaults_path = captured["defaults_path"]
+        assert isinstance(defaults_path, Path)
+        self.assertFalse(defaults_path.exists())
+
+        with self.assertRaises(migrate_legacy_dump.MigrationError):
+            with migrate_legacy_dump.mysql_defaults_extra_file("bad\rpassword"):
+                pass
 
 
 if __name__ == "__main__":

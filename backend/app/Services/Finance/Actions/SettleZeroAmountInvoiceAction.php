@@ -46,10 +46,16 @@ final readonly class SettleZeroAmountInvoiceAction
         }
 
         // 充值单与已禁止 0 元的试用单严禁走 0 元直接收口
-        if (in_array((string) $invoice->type, [InvoiceType::RECHARGE], true)) {
+        $normalizedType = InvoiceType::normalize((string) $invoice->type);
+        if (in_array($normalizedType, [InvoiceType::RECHARGE], true)) {
             return false;
         }
         if ((string) $invoice->billing_cycle === BillingCycle::ON_TRIAL) {
+            return false;
+        }
+
+        // 流量包严禁 0 元收口（防止上游报价失败或配置异常回退 0.00 导致白嫖流量包）
+        if ($this->isTrafficPackageInvoice($invoice)) {
             return false;
         }
 
@@ -62,7 +68,115 @@ final readonly class SettleZeroAmountInvoiceAction
         $paidAmount = Money::parseOrZero($invoice->paid_amount);
 
         // 严格要求金额与已付均为 0.00，拒绝负金额异常账单自动履约
-        return $amount->isZero() && $paidAmount->isZero();
+        if (! $amount->isZero() || ! $paidAmount->isZero()) {
+            return false;
+        }
+
+        // 升级单与续费单仅允许在存在可核验的合法 0 元来源（全额优惠券或服务端核验的 0 差价配置变更）时收口
+        if (in_array($normalizedType, [InvoiceType::UPGRADE, InvoiceType::RENEW], true)) {
+            return $this->hasVerifiableZeroAmountProvenance($invoice, $normalizedType);
+        }
+
+        return true;
+    }
+
+    private function isTrafficPackageInvoice(Invoice $invoice): bool
+    {
+        $pricingKind = strtolower(trim((string) data_get($invoice->config_pricing_snapshot ?? [], 'meta.kind', '')));
+        if ($pricingKind === 'traffic_package') {
+            return true;
+        }
+
+        $snapshotKind = strtolower(trim((string) (data_get($invoice->config_snapshot ?? [], 'meta.kind') ?? data_get($invoice->config_snapshot ?? [], 'kind', ''))));
+        if ($snapshotKind === 'traffic_package') {
+            return true;
+        }
+
+        if ($invoice->relationLoaded('order') && $invoice->order instanceof Order) {
+            $orderKind = strtolower(trim((string) data_get($invoice->order->config_pricing_snapshot ?? [], 'meta.kind', '')));
+            if ($orderKind === 'traffic_package') {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private function hasVerifiableZeroAmountProvenance(Invoice $invoice, string $normalizedType): bool
+    {
+        $configSnapshot = self::asArray($invoice->config_snapshot);
+        $pricingSnapshot = self::asArray($invoice->config_pricing_snapshot);
+        $couponSnapshot = self::asArray($invoice->coupon_snapshot);
+        $meta = self::asArray($pricingSnapshot['meta'] ?? null);
+
+        // 1. 全额优惠券抵扣（原价 > 0 且优惠券抵扣 >= 应扣原价）
+        $invoiceDiscount = Money::parseOrZero($invoice->discount);
+        $orderDiscount = $invoice->relationLoaded('order') && $invoice->order instanceof Order
+            ? Money::parseOrZero($invoice->order->discount)
+            : Money::zero();
+        $effectiveDiscount = $invoiceDiscount->isPositive() ? $invoiceDiscount : $orderDiscount;
+
+        $hasCouponEvidence = (int) ($invoice->coupon_id ?? 0) > 0
+            || (int) ($invoice->user_coupon_id ?? 0) > 0
+            || trim((string) ($invoice->coupon_code ?? '')) !== ''
+            || $couponSnapshot !== []
+            || ($invoice->relationLoaded('order') && $invoice->order instanceof Order && (
+                (int) ($invoice->order->coupon_id ?? 0) > 0
+                || (int) ($invoice->order->user_coupon_id ?? 0) > 0
+                || trim((string) ($invoice->order->coupon_code ?? '')) !== ''
+                || self::asArray($invoice->order->coupon_snapshot) !== []
+            ));
+
+        if ($effectiveDiscount->isPositive() && $hasCouponEvidence) {
+            $originalAmount = $this->resolveZeroAmountOriginalPrice($configSnapshot, $pricingSnapshot, $couponSnapshot);
+            if ($originalAmount->isPositive() && $effectiveDiscount->cents() >= $originalAmount->cents()) {
+                return true;
+            }
+        }
+
+        // 2. 服务端签发的 0 差价配置变更（仅限 UPGRADE，明确标记 config_upgrade 且差价为 0）
+        if ($normalizedType === InvoiceType::UPGRADE && (string) ($meta['kind'] ?? '') === 'config_upgrade') {
+            $zeroDeltaMarked = ($meta['zero_delta_verified'] ?? false) === true;
+            $hasZeroDiff = array_key_exists('diff', $meta)
+                && Money::parseOrZero($meta['diff'])->isZero()
+                && Money::parseOrZero($pricingSnapshot['base_amount'] ?? null)->isZero()
+                && Money::parseOrZero($pricingSnapshot['config_amount'] ?? null)->isZero();
+
+            if ($zeroDeltaMarked || $hasZeroDiff) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @param  array<string, mixed>  $configSnapshot
+     * @param  array<string, mixed>  $pricingSnapshot
+     * @param  array<string, mixed>  $couponSnapshot
+     */
+    private function resolveZeroAmountOriginalPrice(array $configSnapshot, array $pricingSnapshot, array $couponSnapshot): Money
+    {
+        foreach ([
+            $configSnapshot['local_renew_amount'] ?? null,
+            $configSnapshot['original_amount'] ?? null,
+            $pricingSnapshot['original_amount'] ?? null,
+            $couponSnapshot['original_amount'] ?? null,
+            $configSnapshot['original_renew_amount'] ?? null,
+        ] as $candidate) {
+            $parsed = Money::parseOrZero($candidate, allowRounding: true);
+            if ($parsed->isPositive()) {
+                return $parsed;
+            }
+        }
+
+        $baseAndConfig = Money::parseOrZero($pricingSnapshot['base_amount'] ?? null, allowRounding: true)
+            ->add(Money::parseOrZero($pricingSnapshot['config_amount'] ?? null, allowRounding: true));
+        if ($baseAndConfig->isPositive()) {
+            return $baseAndConfig;
+        }
+
+        return Money::zero();
     }
 
     /**
@@ -132,6 +246,14 @@ final readonly class SettleZeroAmountInvoiceAction
                     throw new BusinessException('当前账单仍需支付，无法按 0 元收口');
                 }
 
+                $order = $lockedInvoice->order;
+                if ($order instanceof Order) {
+                    $orderStatus = OrderStatusEnum::tryFromLegacy($order->status);
+                    if ($orderStatus === null || in_array($orderStatus, [OrderStatusEnum::Cancelled, OrderStatusEnum::Refunded], true)) {
+                        throw new BusinessException('关联订单状态异常，无法按 0 元收口');
+                    }
+                }
+
                 $lockedInvoice->forceFill([
                     'status' => InvoiceStatusEnum::Paid->value,
                     'paid_amount' => $lockedInvoice->amount,
@@ -139,7 +261,6 @@ final readonly class SettleZeroAmountInvoiceAction
                     'trace_id' => $traceId !== '' ? $traceId : $lockedInvoice->trace_id,
                 ])->save();
 
-                $order = $lockedInvoice->order;
                 if ($order instanceof Order) {
                     $orderStatus = OrderStatusEnum::tryFromLegacy($order->status);
                     if ($orderStatus === OrderStatusEnum::Pending && $orderStatus->canTransitionTo(OrderStatusEnum::Paid)) {
@@ -204,8 +325,8 @@ final readonly class SettleZeroAmountInvoiceAction
         $settled = 0;
 
         foreach ($invoiceIds as $invoiceId) {
-            $invoice = Invoice::query()->find((int) $invoiceId);
-            if (! $invoice instanceof Invoice) {
+            $invoice = Invoice::query()->with('order')->find((int) $invoiceId);
+            if (! $invoice instanceof Invoice || ! $this->needsZeroAmountSettlement($invoice)) {
                 continue;
             }
 

@@ -198,7 +198,11 @@ class MixPaymentReservedBalanceTest extends TestCase
             'status' => 1,
             'nickname' => $prefix,
         ]);
-        $user->forceFill(['balance' => $balance])->save();
+        $user->forceFill([
+            'balance' => $balance,
+            'is_verified' => 1,
+            'verification_status' => 2,
+        ])->save();
 
         $order = Order::query()->create([
             'order_no' => strtoupper($prefix).'ORD'.strtoupper($suffix),

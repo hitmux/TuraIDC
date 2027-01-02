@@ -1606,6 +1606,8 @@ export interface TicketReplyRecord {
   user_id?: number;
   sender_name?: string;
   content?: string;
+  is_legacy_html?: boolean;
+  content_format?: string;
   created_at?: string;
   recalled?: boolean;
   is_staff?: boolean;
@@ -1627,6 +1629,8 @@ export interface TicketRecord {
   priority?: number | string;
   department?: string;
   content?: string;
+  is_legacy_html?: boolean;
+  content_format?: string;
   close_reason?: string | null;
   close_reason_label?: string | null;
   created_at?: string;

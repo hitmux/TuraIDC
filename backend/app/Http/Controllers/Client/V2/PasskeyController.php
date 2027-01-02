@@ -4,14 +4,18 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Client\V2;
 
+use App\Exceptions\BusinessException;
 use App\Http\Controllers\Controller;
+use App\Http\Requests\Auth\V2\Passkey\ClientPasskeyStepUpRequest;
 use App\Http\Requests\Auth\V2\Passkey\PasskeyLoginOptionsRequest;
 use App\Http\Requests\Auth\V2\Passkey\PasskeyLoginRequest;
 use App\Http\Requests\Auth\V2\Passkey\PasskeyRegisterRequest;
 use App\Models\User;
 use App\Models\UserTwoFactor;
+use App\Models\WebAuthnCredential;
 use App\Services\Auth\AuthService;
 use App\Services\Auth\BrowserSessionService;
+use App\Services\Auth\TwoFactor\TwoFactorService;
 use App\Services\Auth\WebAuthn\WebAuthnService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -19,11 +23,11 @@ use Illuminate\Http\Request;
 /**
  * 客户端 Passkey（WebAuthn）。
  *
- * 与 Admin\V2\PasskeyController 同构：请求校验、challenge 一次性、断言校验全在
- * WebAuthnService 与 FormRequest 里，这里只做「取当前身份 → 调服务 → 包响应」。
+ * 与 Admin\V2\PasskeyController 同构：请求校验、challenge 一次性、step-up 核验与断言校验
+ * 全在 WebAuthnService / AuthService / FormRequest 里，这里只做「取当前身份 → 调服务 → 包响应」。
  *
  * 登录入口免鉴权（此时还没有 token），自助管理挂在登录态下且不限权限——
- * 管自己的账号安全属于个人设置，和改密码同级。
+ * 管自己的账号安全属于个人设置，和改密码同级；添加与删除强制经过 Step-Up 核验。
  */
 final class PasskeyController extends Controller
 {
@@ -31,6 +35,7 @@ final class PasskeyController extends Controller
         private readonly WebAuthnService $webAuthn,
         private readonly AuthService $authService,
         private readonly BrowserSessionService $browserSessions,
+        private readonly TwoFactorService $twoFactorService,
     ) {}
 
     /** 当前客户的 Passkey 列表 */
@@ -43,10 +48,33 @@ final class PasskeyController extends Controller
         ]);
     }
 
-    /** 添加 Passkey 第一步：下发注册挑战 */
-    public function registerOptions(Request $request): JsonResponse
+    /** Step-Up 二次验证第一步：下发当前客户已有 Passkey 的断言挑战（用于无密码/纯 OAuth 账号增删备用 Passkey） */
+    public function stepUpOptions(Request $request): JsonResponse
     {
         $user = $this->currentUser($request);
+
+        return $this->success(
+            $this->webAuthn->createStepUpOptions(
+                UserTwoFactor::TYPE_CLIENT,
+                (int) $user->id,
+                $request->userAgent(),
+            )
+        );
+    }
+
+    /** 添加 Passkey 第一步：完成 step-up 核验后下发注册挑战 */
+    public function registerOptions(ClientPasskeyStepUpRequest $request): JsonResponse
+    {
+        $user = $this->currentUser($request);
+
+        $this->authService->verifyClientPasskeyStepUp(
+            user: $user,
+            payload: $request->stepUpPayload(),
+            ip: (string) $request->ip(),
+            userAgent: $request->userAgent(),
+            twoFactorService: $this->twoFactorService,
+            webAuthnService: $this->webAuthn,
+        );
 
         return $this->success(
             $this->webAuthn->createRegistrationOptions(
@@ -55,11 +83,12 @@ final class PasskeyController extends Controller
                 (string) ($user->email ?? $user->phone ?? ('user-'.$user->id)),
                 (string) ($user->nickname ?? $user->display_name ?? ''),
                 $request->userAgent(),
+                stepUpVerified: true,
             )
         );
     }
 
-    /** 添加 Passkey 第二步：校验 attestation 并落库 */
+    /** 添加 Passkey 第二步：校验 step-up 标记与 attestation 并落库 */
     public function register(PasskeyRegisterRequest $request): JsonResponse
     {
         $user = $this->currentUser($request);
@@ -76,6 +105,7 @@ final class PasskeyController extends Controller
                 'transports' => (array) ($validated['transports'] ?? []),
             ],
             $request->userAgent(),
+            requireStepUp: true,
         );
 
         return $this->success([
@@ -87,10 +117,27 @@ final class PasskeyController extends Controller
         ], 'Passkey 已添加');
     }
 
-    /** 删除自己的某个 Passkey */
-    public function destroy(Request $request, int $credential): JsonResponse
+    /** 删除自己的某个 Passkey（先核验归属存在，再执行 step-up 核验，避免无效 ID 白白消耗一次性凭据） */
+    public function destroy(ClientPasskeyStepUpRequest $request, int $credential): JsonResponse
     {
         $user = $this->currentUser($request);
+
+        $exists = WebAuthnCredential::query()
+            ->forIdentity(UserTwoFactor::TYPE_CLIENT, (int) $user->id)
+            ->whereKey($credential)
+            ->exists();
+        if (! $exists) {
+            throw new BusinessException('Passkey 不存在', 40400, 404);
+        }
+
+        $this->authService->verifyClientPasskeyStepUp(
+            user: $user,
+            payload: $request->stepUpPayload(),
+            ip: (string) $request->ip(),
+            userAgent: $request->userAgent(),
+            twoFactorService: $this->twoFactorService,
+            webAuthnService: $this->webAuthn,
+        );
 
         $this->webAuthn->deleteCredential(UserTwoFactor::TYPE_CLIENT, (int) $user->id, $credential);
 

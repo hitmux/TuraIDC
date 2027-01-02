@@ -48,6 +48,7 @@ class InstallService
         'FRONTEND_URL', 'CLIENT_CONSOLE_URL', 'ADMIN_URL',
         'DB_HOST', 'DB_PORT', 'DB_DATABASE', 'DB_USERNAME', 'DB_PASSWORD', 'DB_URL', 'DB_SOCKET',
         'REDIS_HOST', 'REDIS_PORT', 'REDIS_PASSWORD',
+        'SESSION_SECURE_COOKIE',
         'TICKET_UPSTREAM_CALLBACK_SECRET',
         'SEO_SITE_URL', 'SEO_FRONTEND_SHELL_URL',
     ];
@@ -512,6 +513,7 @@ class InstallService
             'REDIS_HOST' => (string) $payload['redis_host'],
             'REDIS_PORT' => (string) $payload['redis_port'],
             'REDIS_PASSWORD' => (string) $payload['redis_password'],
+            'SESSION_SECURE_COOKIE' => strtolower((string) parse_url((string) $payload['app_url'], PHP_URL_SCHEME)) === 'https' ? 'true' : 'false',
             // 随机生成回调签名密钥，避免空密钥下上游回调验签失效。
             'TICKET_UPSTREAM_CALLBACK_SECRET' => Str::random(48),
             // 官网 SEO 渲染：向导已知部署路径与官网地址，显式写入本机前端产物路径，零网络依赖。

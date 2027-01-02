@@ -54,7 +54,7 @@ HTML;
 
         $groups = $this->invokePrivateMethod($service, 'extractSecurityGroupRows', [
             $html,
-            ['ids' => [], 'names' => ['machine-current-group']],
+            ['ids' => [101]],
         ]);
 
         $this->assertCount(1, $groups);
@@ -102,7 +102,7 @@ HTML;
 
         $groups = $this->invokePrivateMethod($service, 'extractSecurityGroupRows', [
             $html,
-            ['ids' => [976], 'names' => []],
+            ['ids' => [976]],
         ]);
 
         $this->assertCount(1, $groups);
@@ -112,7 +112,7 @@ HTML;
     }
 
     #[Test]
-    public function it_collects_security_group_bindings_by_upstream_host_id(): void
+    public function it_reads_persistent_owned_security_group_ids_from_service_provision_data(): void
     {
         $service = new ServiceSecurityGroupService(
             $this->createMock(OperationLogService::class),
@@ -121,26 +121,13 @@ HTML;
             $this->createMock(ServiceNatService::class),
         );
 
-        $bindings = $this->invokePrivateMethod($service, 'collectOwnedSecurityGroupBindingsFromLogs', [[
-            [
-                'action' => 'service.console.security_group.create',
-                'detail' => ['host_id' => 110231, 'group_name' => '19132'],
-            ],
-            [
-                'action' => 'service.console.security_group.apply',
-                'detail' => ['host_id' => 110231, 'group_id' => 1337, 'group_name' => '19132'],
-            ],
-            [
-                'action' => 'service.console.security_group.apply',
-                'detail' => ['host_id' => 220462, 'group_id' => 1151, 'group_name' => '1'],
-            ],
-            [
-                'action' => 'service.console.security_group.delete',
-                'detail' => ['host_id' => 220462, 'group_id' => 1151, 'group_name' => '1'],
-            ],
-        ], 110231]);
+        $localService = $this->unbootedService();
+        $localService->setRawAttributes(['id' => 901, 'provision_data' => json_encode(['owned_security_group_ids' => [1337, '1337', 0, -1, 2002]])]);
+        $localService->setAttribute('provision_data', ['owned_security_group_ids' => [1337, '1337', 0, -1, 2002]]);
 
-        $this->assertSame(['ids' => [1337], 'names' => ['19132']], $bindings);
+        $bindings = $this->invokePrivateMethod($service, 'resolveOwnedSecurityGroupBindingsForService', [$localService]);
+
+        $this->assertSame(['ids' => [1337, 2002]], $bindings);
     }
 
     #[Test]
@@ -154,7 +141,7 @@ HTML;
         );
 
         $allowed = $this->invokePrivateMethod($service, 'isSecurityGroupBoundToBindings', [
-            ['ids' => [976], 'names' => ['1']],
+            ['ids' => [976]],
             1001,
         ]);
 
@@ -172,7 +159,7 @@ HTML;
         );
 
         $allowed = $this->invokePrivateMethod($service, 'isSecurityGroupBoundToBindings', [
-            ['ids' => [1001, 976], 'names' => ['123', '1']],
+            ['ids' => [1001, 976]],
             1001,
         ]);
 
@@ -180,7 +167,7 @@ HTML;
     }
 
     #[Test]
-    public function it_allows_viewing_security_group_rules_when_group_name_is_bound_but_group_id_is_new(): void
+    public function it_rejects_matching_security_group_by_name_collision_when_id_is_not_owned(): void
     {
         $service = new ServiceSecurityGroupService(
             $this->createMock(OperationLogService::class),
@@ -190,16 +177,11 @@ HTML;
         );
 
         $allowed = $this->invokePrivateMethod($service, 'isSecurityGroupBoundToBindings', [
-            ['ids' => [1001, 976], 'names' => ['123', '1', '222']],
+            ['ids' => [1001, 976], 'names' => ['222']],
             1007,
-            [
-                ['id' => 1007, 'name' => '222'],
-                ['id' => 1001, 'name' => '123'],
-                ['id' => 976, 'name' => '1'],
-            ],
         ]);
 
-        $this->assertTrue($allowed);
+        $this->assertFalse($allowed);
     }
 
     #[Test]

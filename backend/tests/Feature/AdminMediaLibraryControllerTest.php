@@ -15,7 +15,7 @@ use Tests\TestCase;
 
 class AdminMediaLibraryControllerTest extends TestCase
 {
-    private const REINDEX_EXTENSIONS = ['jpg', 'jpeg', 'png', 'webp', 'svg', 'mp4', 'webm', 'ogg', 'mov', 'm4v'];
+    private const REINDEX_EXTENSIONS = ['jpg', 'jpeg', 'png', 'webp', 'mp4', 'webm', 'ogg', 'mov', 'm4v'];
 
     private array $mediaFileIds = [];
 

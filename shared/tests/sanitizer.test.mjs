@@ -181,4 +181,75 @@ const { sanitizeRenderedHtml } = await import('../htmlSanitizer.js')
   assert.equal(result.includes('evil.example'), false, '协议相对地址应被移除')
 }
 
+// 22. SEC-017: <form> DOM Clobbering 载荷不得导致净化器崩溃，且整个 <form> 必须被移除
+{
+  const clobberPayload = [
+    '<form id="clobber">',
+    '<input name="nodeType">',
+    '<input name="tagName">',
+    '<input name="attributes">',
+    '<input name="remove">',
+    '<input name="parentNode">',
+    '<input name="childNodes">',
+    '<input name="removeChild">',
+    '<input name="hasAttribute">',
+    '<input name="getAttribute">',
+    '<input name="setAttribute">',
+    '<input name="removeAttribute">',
+    '<input name="replaceWith">',
+    '</form>',
+    '<unknown-wrap><form><input name="nodeType"><input name="remove"></form><span>SafeText</span></unknown-wrap>',
+    '<p>Still Safe</p>',
+  ].join('')
+  const result = sanitizeRenderedHtml(clobberPayload)
+  assert.equal(result.includes('<form'), false, 'clobber form 应被彻底移除')
+  assert.equal(result.includes('<input'), false, 'clobber input 应被彻底移除')
+  assert.ok(result.includes('<span>SafeText</span>'), '未知标签包裹的正常子节点应保留')
+  assert.ok(result.includes('<p>Still Safe</p>'), '后续正常内容应保留')
+}
+
+// 23. SEC-017: DOMParser 意外抛错时安全降级为 HTML 转义纯文本，不得抛出未捕获异常
+{
+  const OriginalDOMParser = globalThis.DOMParser
+  globalThis.DOMParser = class BrokenDOMParser {
+    parseFromString() {
+      throw new Error('simulated dom failure')
+    }
+  }
+  try {
+    const result = sanitizeRenderedHtml('<img src=x onerror=alert(1)>')
+    assert.equal(result, '&lt;img src=x onerror=alert(1)&gt;', '异常时应回退为转义纯文本')
+  } finally {
+    globalThis.DOMParser = OriginalDOMParser
+  }
+}
+
+// 24. SEC-018: 默认剥离 id / class / name 属性，防止 DOM Clobbering 与样式注入
+{
+  const result = sanitizeRenderedHtml(
+    '<div id="app" class="danger-modal" name="clobber"><a id="lnk" class="btn" name="anchor" href="https://example.com">Go</a><code class="language-js hljs-keyword">const x = 1</code></div>',
+  )
+  assert.equal(result.includes('id='), false, '默认应剥离 id 属性')
+  assert.equal(result.includes('class='), false, '默认应剥离 class 属性')
+  assert.equal(result.includes('name='), false, '默认应剥离 name 属性')
+  const parsed = new DOMParser().parseFromString(result, 'text/html')
+  assert.equal(parsed.body.querySelector('a')?.getAttribute('href'), 'https://example.com', '合法 href 应保留')
+}
+
+// 25. SEC-018: 显式开启 allowCodeClasses 时仅在 code/pre/span 放行 hljs/language-* 白名单类名
+{
+  const result = sanitizeRenderedHtml(
+    '<div id="d" class="hljs evil" name="n"><pre class="hljs bad"><code class="language-ts hljs-keyword injected_bad" id="c" name="cn"><span class="hljs-string evil-token">hi</span></code></pre></div>',
+    { allowCodeClasses: true },
+  )
+  assert.equal(result.includes('id='), false, 'allowCodeClasses 模式下仍应剥离 id')
+  assert.equal(result.includes('name='), false, 'allowCodeClasses 模式下仍应剥离 name')
+  assert.equal(result.includes('evil'), false, '非白名单 class 应被剔除')
+  assert.equal(result.includes('injected_bad'), false, '非白名单 class token 应被剔除')
+  assert.equal(result.includes('<div class='), false, 'div 上不应放行代码高亮 class')
+  assert.ok(result.includes('<pre class="hljs">'), 'pre 上应放行 hljs')
+  assert.ok(result.includes('<code class="language-ts hljs-keyword">'), 'code 上应放行 language-* 与 hljs-*')
+  assert.ok(result.includes('<span class="hljs-string">hi</span>'), 'span 上应放行 hljs-*')
+}
+
 console.log('sanitizer tests passed')
