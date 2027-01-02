@@ -139,7 +139,11 @@ final readonly class PluginPaymentGateway implements PaymentGatewayInterface
 
     public function verifyNotify(array $payload): bool
     {
-        $result = $this->runtime->execute($this->manifest->domain, $this->manifest->slug, 'payment.verify_notify', $payload);
+        $context = $this->channelKey !== null && trim($this->channelKey) !== ''
+            ? ['channel_key' => trim($this->channelKey)]
+            : [];
+
+        $result = $this->runtime->execute($this->manifest->domain, $this->manifest->slug, 'payment.verify_notify', $payload, $context);
 
         return (bool) ($result['data']['verified'] ?? false);
     }

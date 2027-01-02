@@ -9,6 +9,7 @@ use App\Constants\InvoiceStatus;
 use App\Constants\PaymentStatus;
 use App\Constants\ServiceStatus;
 use App\Exceptions\BusinessException;
+use App\Jobs\PushServiceToZjmfDownstreamJob;
 use App\Models\AccountTransaction;
 use App\Models\AdminUser;
 use App\Models\Invoice;
@@ -31,7 +32,9 @@ use App\Services\ProductCatalog\ProductDisplayNameResolver;
 use App\Services\Ticket\TicketDeliveryService;
 use App\Services\Upstream\Contracts\ProvidesHostTermination;
 use App\Services\User\UserService;
+use App\Services\ZjmfUpstream\ZjmfDownstreamPushService;
 use App\Support\DatabaseSchema;
+use App\Support\SqlLike;
 use Carbon\CarbonImmutable;
 use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
@@ -519,8 +522,9 @@ final class AutoRefundService
 
         try {
             $application = null;
+            $serviceCancelled = false;
             $payload = Cache::lock("lock:auto_refund:app:{$applicationId}", 30)
-                ->block(5, function () use ($admin, $applicationId, $settleAmount, $remark, $context, &$application): array {
+                ->block(5, function () use ($admin, $applicationId, $settleAmount, $remark, $context, &$application, &$serviceCancelled): array {
                     $idempotencyKey = $this->settleIdempotencyKey($applicationId, $settleAmount);
 
                     $prepared = DB::transaction(function () use ($admin, $applicationId, $settleAmount, $remark, $idempotencyKey): array {
@@ -617,10 +621,18 @@ final class AutoRefundService
                         ]), false);
                         $refundSucceeded = true;
 
-                        return DB::transaction(function () use ($admin, $applicationId, $settleAmount, $settleRemark, $refundMethod, $result, $idempotencyKey, &$application): array {
+                        return DB::transaction(function () use ($admin, $applicationId, $settleAmount, $settleRemark, $refundMethod, $result, $idempotencyKey, &$application, &$serviceCancelled): array {
                             $application = $this->lockedApplication($applicationId);
+                            $lockedService = Service::query()->lockForUpdate()->find((int) $application->service_id);
+                            if ($lockedService instanceof Service && (int) $lockedService->status !== ServiceStatus::CANCELLED) {
+                                $lockedService->forceFill([
+                                    'status' => ServiceStatus::CANCELLED,
+                                    'suspended_reason' => '自助退款结算取消',
+                                ])->save();
+                                $serviceCancelled = true;
+                            }
                             $terminationPending = $this->settings->terminateUpstreamOnSettle()
-                                && $application->service instanceof Service && $this->isUpstreamManagedService($application->service);
+                                && $lockedService instanceof Service && $this->isUpstreamManagedService($lockedService);
                             $application->forceFill([
                                 'status' => AutoRefundApplication::STATUS_SETTLED,
                                 'settled_amount' => number_format($settleAmount, 2, '.', ''),
@@ -629,6 +641,7 @@ final class AutoRefundService
                                 'operator_id' => (int) $admin->id,
                                 'settle_remark' => $this->truncate($settleRemark),
                                 'response_meta' => $this->mergeMeta($application, [
+                                    'service_cancelled' => true,
                                     'upstream_termination_pending' => $terminationPending,
                                     'upstream_termination_pending_at' => $terminationPending ? now()->toDateTimeString() : null,
                                     'settle' => [
@@ -699,8 +712,14 @@ final class AutoRefundService
             throw new BusinessException('退款申请处理中，请稍后重试', 42200);
         }
 
-        // 事务提交后再销毁上游实例：失败不阻塞退款，pending 标记留给人工补做。
+        // 事务提交后再销毁上游实例并回推魔方下游：失败不阻塞退款，pending 标记留给人工补做。
         if ($application instanceof AutoRefundApplication) {
+            if ($serviceCancelled) {
+                PushServiceToZjmfDownstreamJob::dispatch(
+                    (int) $application->service_id,
+                    ZjmfDownstreamPushService::TYPE_TERMINATE
+                );
+            }
             $this->terminateUpstreamAfterSettle($application);
         }
 
@@ -893,16 +912,16 @@ final class AutoRefundService
             $query->where('service_id', (int) $filters['service_id']);
         }
         if (! empty($filters['application_no'])) {
-            $query->where('application_no', 'like', '%'.trim((string) $filters['application_no']).'%');
+            $query->where('application_no', 'like', SqlLike::contains(trim((string) $filters['application_no'])));
         }
         if (! empty($filters['keyword'])) {
-            $keyword = trim((string) $filters['keyword']);
-            $query->where(function ($nested) use ($keyword): void {
-                $nested->where('application_no', 'like', "%{$keyword}%")
-                    ->orWhere('upstream_product_id', 'like', "%{$keyword}%")
-                    ->orWhere('upstream_ticket_id', 'like', "%{$keyword}%")
-                    ->orWhere('trace_id', 'like', "%{$keyword}%")
-                    ->orWhere('reason', 'like', "%{$keyword}%");
+            $keywordPattern = SqlLike::contains(trim((string) $filters['keyword']));
+            $query->where(function ($nested) use ($keywordPattern): void {
+                $nested->where('application_no', 'like', $keywordPattern)
+                    ->orWhere('upstream_product_id', 'like', $keywordPattern)
+                    ->orWhere('upstream_ticket_id', 'like', $keywordPattern)
+                    ->orWhere('trace_id', 'like', $keywordPattern)
+                    ->orWhere('reason', 'like', $keywordPattern);
             });
         }
         if (! empty($filters['start_date'])) {
@@ -1873,16 +1892,28 @@ final class AutoRefundService
                     $locked = $this->lockedApplication((int) $application->id);
                     $lockedInvoiceId = (int) (data_get($locked->response_meta, 'settle_claim.invoice_id') ?: $locked->invoice_id);
                     $result = $this->inspectSettlement($locked, true);
+                    $shouldPushTerminate = false;
                     if ($claimInvoiceId > 0 && $lockedInvoiceId !== $claimInvoiceId) {
                         $result['state'] = 'unconfirmed';
 
-                        return $result;
+                        return ['result' => $result, 'should_push_terminate' => false];
                     }
                     if ($result['state'] === 'refund_completed') {
-                        $metadata = ['settle_recovery' => $result];
+                        $lockedService = Service::query()->lockForUpdate()->find((int) $locked->service_id);
+                        if ($lockedService instanceof Service && (int) $lockedService->status !== ServiceStatus::CANCELLED) {
+                            $lockedService->forceFill([
+                                'status' => ServiceStatus::CANCELLED,
+                                'suspended_reason' => '自助退款恢复结算取消',
+                            ])->save();
+                            $shouldPushTerminate = true;
+                        }
+                        $metadata = [
+                            'settle_recovery' => $result,
+                            'service_cancelled' => true,
+                        ];
                         if ($this->settings->terminateUpstreamOnSettle()
                             && ! data_get($locked->response_meta, 'settle_claim.upstream_terminated')
-                            && $locked->service instanceof Service && $this->isUpstreamManagedService($locked->service)) {
+                            && $lockedService instanceof Service && $this->isUpstreamManagedService($lockedService)) {
                             $metadata['upstream_termination_pending'] = true;
                             $metadata['upstream_termination_pending_at'] = now()->toDateTimeString();
                         }
@@ -1901,14 +1932,21 @@ final class AutoRefundService
                         ])->save();
                     }
 
-                    return $result;
+                    return ['result' => $result, 'should_push_terminate' => $shouldPushTerminate];
                 });
 
-                if ($claimInvoiceId > 0) {
-                    return Cache::lock("lock:refund:invoice:{$claimInvoiceId}", 30)->block(5, $run);
+                $outcome = $claimInvoiceId > 0
+                    ? Cache::lock("lock:refund:invoice:{$claimInvoiceId}", 30)->block(5, $run)
+                    : $run();
+
+                if ($outcome['should_push_terminate']) {
+                    PushServiceToZjmfDownstreamJob::dispatch(
+                        (int) $application->service_id,
+                        ZjmfDownstreamPushService::TYPE_TERMINATE
+                    );
                 }
 
-                return $run();
+                return $outcome['result'];
             });
         })->all();
     }

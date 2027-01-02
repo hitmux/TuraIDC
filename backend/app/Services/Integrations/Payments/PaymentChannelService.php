@@ -88,13 +88,19 @@ class PaymentChannelService
 
         $binding = $this->findBinding($plugin, $channelKey);
         if (! $binding instanceof IntegrationPluginBinding) {
-            return $pluginConfig;
+            throw new BusinessException("支付渠道「{$channelKey}」不存在或已停用", 42200);
         }
 
+        // 多渠道隔离（fail-closed）：显式指定渠道时剔除插件默认密钥，且渠道密钥解密失败必须报错，
+        // 严禁静默回退插件默认密钥导致跨渠道验签或串账。
+        $manifest = $this->manifestFor($plugin);
+        $baseNonSecretConfig = $this->stripSecrets($pluginConfig, $manifest);
+        $channelSecrets = $this->decodeSecrets((string) ($binding->secret_json ?? ''), failClosed: true);
+
         return array_merge(
-            $pluginConfig,
+            $baseNonSecretConfig,
             $binding->config_json ?? [],
-            $this->decodeSecrets((string) ($binding->secret_json ?? ''))
+            $channelSecrets
         );
     }
 
@@ -137,7 +143,7 @@ class PaymentChannelService
         throw_if(mb_strlen($channelKey) > 120, new BusinessException('渠道标识过长', 42200));
 
         $manifest = $this->manifestFor($plugin);
-        $existing = $this->findBinding($plugin, $channelKey);
+        $existing = $this->findBinding($plugin, $channelKey, includeDisabled: true);
         $existingSecrets = $existing instanceof IntegrationPluginBinding
             ? $this->decodeSecrets((string) ($existing->secret_json ?? ''))
             : [];
@@ -176,7 +182,7 @@ class PaymentChannelService
 
     public function delete(IntegrationPlugin $plugin, string $channelKey): void
     {
-        $binding = $this->findBinding($plugin, trim($channelKey));
+        $binding = $this->findBinding($plugin, trim($channelKey), includeDisabled: true);
         throw_if(! $binding instanceof IntegrationPluginBinding, new BusinessException('渠道不存在', 40400));
 
         $binding->delete();
@@ -251,13 +257,16 @@ class PaymentChannelService
         ];
     }
 
-    private function findBinding(IntegrationPlugin $plugin, string $channelKey): ?IntegrationPluginBinding
+    private function findBinding(IntegrationPlugin $plugin, string $channelKey, bool $includeDisabled = false): ?IntegrationPluginBinding
     {
         if (! $this->hasBindingTable()) {
             return null;
         }
 
-        return $this->bindingQuery($plugin)->where('binding_key', $channelKey)->first();
+        return $this->bindingQuery($plugin)
+            ->when(! $includeDisabled, static fn (Builder $query): Builder => $query->where('status', 1))
+            ->where('binding_key', $channelKey)
+            ->first();
     }
 
     /**
@@ -413,7 +422,7 @@ class PaymentChannelService
     /**
      * @return array<string, mixed>
      */
-    private function decodeSecrets(string $payload): array
+    private function decodeSecrets(string $payload, bool $failClosed = false): array
     {
         if (trim($payload) === '') {
             return [];
@@ -422,9 +431,21 @@ class PaymentChannelService
         try {
             $decoded = json_decode(Crypt::decryptString($payload), true, 512, JSON_THROW_ON_ERROR);
         } catch (\Throwable) {
+            if ($failClosed) {
+                throw new BusinessException('支付渠道密钥解密失败，已拒绝回退默认配置', 50000);
+            }
+
             return [];
         }
 
-        return is_array($decoded) ? $decoded : [];
+        if (! is_array($decoded)) {
+            if ($failClosed) {
+                throw new BusinessException('支付渠道密钥格式异常，已拒绝回退默认配置', 50000);
+            }
+
+            return [];
+        }
+
+        return $decoded;
     }
 }

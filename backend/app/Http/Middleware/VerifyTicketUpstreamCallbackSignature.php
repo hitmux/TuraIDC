@@ -158,7 +158,7 @@ final class VerifyTicketUpstreamCallbackSignature
     private function verifyModern(Request $request, Closure $next): Response
     {
         $payload = $request->all();
-        foreach (['signature', 'signature_version', 'event_id', 'rid', 'tid', 'id', 'token', 'timestamp', 'nonce', 'content', 'admin_name'] as $field) {
+        foreach (['signature', 'signature_version', 'event_id', 'rid', 'tid', 'id', 'supplier_id', 'service_id', 'token', 'timestamp', 'nonce', 'content', 'admin_name'] as $field) {
             if (isset($payload[$field]) && ! is_scalar($payload[$field])) {
                 return ApiResponseBuilder::error(40100, '上游回调签名无效', null, 401);
             }
@@ -197,11 +197,11 @@ final class VerifyTicketUpstreamCallbackSignature
             return ApiResponseBuilder::error(40100, '上游回调签名无效', null, 401);
         }
 
-        // 成对校验新字段，同时兼容既有不携带两者的客户端协议。
+        // 默认强制校验 timestamp + nonce 防重放字段；仅显式关闭配置时兼容历史旧客户端。
         $timestampValue = $payload['timestamp'] ?? null;
         $nonceValue = $payload['nonce'] ?? null;
         if (! array_key_exists('timestamp', $payload) && ! array_key_exists('nonce', $payload)
-            && ! config('ticket_upstream.callback_require_freshness', false)) {
+            && ! config('ticket_upstream.callback_require_freshness', true)) {
             return $next($request);
         }
 
@@ -230,7 +230,9 @@ final class VerifyTicketUpstreamCallbackSignature
 
         $nonce = trim((string) $nonceValue);
         $tid = trim((string) ($payload['tid'] ?? ''));
-        $nonceKey = 'ticket_upstream:modern_nonce:'.hash('sha256', (string) json_encode([$request->path(), $tid, $nonce], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+        $supplierId = trim((string) ($payload['supplier_id'] ?? ''));
+        $serviceId = trim((string) ($payload['service_id'] ?? $payload['id'] ?? ''));
+        $nonceKey = 'ticket_upstream:modern_nonce:'.hash('sha256', (string) json_encode([$request->path(), $supplierId, $serviceId, $tid, $nonce], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
         if (! Cache::add($nonceKey, 1, 600)) {
             $this->delivery->recordInboundCallbackFailure(
                 $tid,

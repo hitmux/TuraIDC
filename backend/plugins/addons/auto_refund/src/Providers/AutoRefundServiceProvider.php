@@ -32,8 +32,8 @@ final class AutoRefundServiceProvider extends ServiceProvider
             ->prefix('api/v2/client')
             ->group(dirname(__DIR__, 2).'/routes/client.php');
 
-        // 管理端：登录管理员 + 管理端校验，权限分组写在 routes/admin.php 内
-        Route::middleware(['api', 'auth:sanctum', 'ensure.admin'])
+        // 管理端：IP 白名单 + 登录管理员 + 管理端校验，权限分组写在 routes/admin.php 内
+        Route::middleware(['api', 'admin.ip.allowlist', 'auth:sanctum', 'ensure.admin'])
             ->prefix('api/v2/admin')
             ->group(dirname(__DIR__, 2).'/routes/admin.php');
     }

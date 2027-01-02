@@ -4,9 +4,14 @@ declare(strict_types=1);
 
 namespace App\Services\ZjmfUpstream;
 
+use App\Constants\BillingCycle;
 use App\Constants\InvoiceStatus;
 use App\Constants\InvoiceType;
+use App\Constants\OrderStatus;
+use App\Constants\ServiceStatus;
+use App\Exceptions\BusinessException;
 use App\Models\Invoice;
+use App\Models\Order;
 use App\Models\Product;
 use App\Models\Service;
 use App\Models\User;
@@ -15,6 +20,7 @@ use App\Services\Finance\CheckoutService;
 use App\Services\Finance\InvoiceService;
 use App\Services\Site\SiteProductQuoteService;
 use App\Support\ProductConfigOptionPresenter;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
 /**
@@ -32,6 +38,33 @@ use Illuminate\Support\Facades\Log;
  */
 class UpgradeService
 {
+    /**
+     * 服务主账单 config_snapshot 中由系统履约/账务维护的控制键，
+     * 配置升降级增量合并时严禁被覆盖或清空。
+     *
+     * @var list<string>
+     */
+    public const PROTECTED_SNAPSHOT_KEYS = [
+        'stock_reserved',
+        'stock_unlimited_at_reserve',
+        'stock_restored',
+        'fulfillment_pending',
+        'fulfillment_cleared_at',
+        'fulfillment_type',
+        'fulfillment_retry_exhausted_at',
+        'admin_manual',
+        'requires_refund',
+        'requires_manual_review',
+        'direct_renew_checkpoint',
+        'renew_inflight',
+        'legacy',
+        'auto_renew',
+        'auto_renew_trace_id',
+        'local_renew_amount',
+        'original_renew_amount',
+        'legacy_renew_promo_base',
+    ];
+
     public function __construct(
         private readonly SiteProductQuoteService $quoteService,
         private readonly ServiceDetailService $detailService,
@@ -170,6 +203,12 @@ class UpgradeService
         if (! $service->product instanceof Product) {
             return '服务未关联商品';
         }
+        if ((int) $service->status !== ServiceStatus::ACTIVE) {
+            return '仅已开通状态的服务支持配置升降级';
+        }
+        if (BillingCycle::normalize((string) ($service->billing_cycle ?? '')) === BillingCycle::ON_TRIAL) {
+            return '试用服务不支持配置升降级，请先完成转正续费';
+        }
 
         $config = $this->buildConfigFromConfigOption($service->product, $configOption);
         if ($config === null) {
@@ -188,16 +227,19 @@ class UpgradeService
      */
     private function configDiff(Product $product, string $billingCycle, array $config, array $oldConfig): array
     {
+        $visibleOldConfig = $this->stripHiddenConfigFields($product, $oldConfig);
+        $visibleConfig = $this->stripHiddenConfigFields($product, $config);
+
         $oldAmount = (float) ($this->quoteService->quote($product, [
             'billing_cycle' => $billingCycle,
             'quantity' => 1,
-            'config' => $oldConfig,
+            'config' => $visibleOldConfig,
         ], [])['total_amount'] ?? 0);
 
         $newAmount = (float) ($this->quoteService->quote($product, [
             'billing_cycle' => $billingCycle,
             'quantity' => 1,
-            'config' => $config,
+            'config' => $visibleConfig,
         ], [])['total_amount'] ?? 0);
 
         return [
@@ -209,7 +251,7 @@ class UpgradeService
 
     /**
      * configoption（{TuraIDC 配置项 id => qty 或子项 id}）→ TuraIDC config（{field => value}）。
-     * 键/值与魔方财务同步配置项时的 upstream_id 一一对应；无法识别的配置项返回 null。
+     * 键/值与魔方财务同步配置项时的 upstream_id 一一对应；无法识别或隐藏（hidden=1）的配置项返回 null。
      *
      * @param  array<string, mixed>  $configOption
      * @return array<string, mixed>|null
@@ -232,7 +274,7 @@ class UpgradeService
                 }
             }
 
-            if ($matched === null) {
+            if ($matched === null || $this->isHiddenConfigOption($matched)) {
                 return null;
             }
 
@@ -241,10 +283,85 @@ class UpgradeService
                 return null;
             }
 
+            if ($this->matchesHiddenSubOption($matched, (string) $value)) {
+                return null;
+            }
+
             $config[$field] = (string) $value;
         }
 
         return $config;
+    }
+
+    /**
+     * @param  array<string, mixed>  $option
+     */
+    private function isHiddenConfigOption(array $option): bool
+    {
+        $hidden = $option['hidden'] ?? 0;
+
+        return $hidden === true || $hidden === 1 || $hidden === '1';
+    }
+
+    /**
+     * @param  array<string, mixed>  $option
+     */
+    private function matchesHiddenSubOption(array $option, string $value): bool
+    {
+        $optionType = (int) ($option['option_type'] ?? -1);
+        if (in_array($optionType, ProductConfigOptionPresenter::RANGE_OPTION_TYPES, true)) {
+            return false;
+        }
+
+        $subs = is_array($option['sub'] ?? null) ? $option['sub'] : [];
+        foreach ($subs as $sub) {
+            if (! is_array($sub)) {
+                continue;
+            }
+            $candidates = array_filter([
+                isset($sub['id']) ? (string) $sub['id'] : null,
+                isset($sub['option_name_first']) ? (string) $sub['option_name_first'] : null,
+                isset($sub['value']) ? (string) $sub['value'] : null,
+            ], static fn (?string $item): bool => $item !== null && $item !== '');
+
+            if (in_array($value, $candidates, true) && $this->isHiddenConfigOption($sub)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * 过滤掉商品配置中标记为 hidden=1 的字段，防止隐藏配置项参与差价计算或被篡改。
+     *
+     * @param  array<string, mixed>  $config
+     * @return array<string, mixed>
+     */
+    private function stripHiddenConfigFields(Product $product, array $config): array
+    {
+        if ($config === []) {
+            return [];
+        }
+
+        $hiddenFields = [];
+        foreach (ProductConfigOptionPresenter::present($product->config_options) as $item) {
+            if (! $this->isHiddenConfigOption($item)) {
+                continue;
+            }
+
+            foreach ([$this->parseField($item), trim((string) ($item['field'] ?? '')), trim((string) ($item['form_key'] ?? ''))] as $key) {
+                if ($key !== '') {
+                    $hiddenFields[$key] = true;
+                }
+            }
+        }
+
+        if ($hiddenFields === []) {
+            return $config;
+        }
+
+        return array_diff_key($config, $hiddenFields);
     }
 
     /**
@@ -265,28 +382,95 @@ class UpgradeService
     }
 
     /**
-     * 把新配置写回服务主账单 config_snapshot（保留产品路径展示键）。
+     * 增量合并配置快照：完整保留现有系统控制键（stock_reserved / fulfillment_pending / admin_manual 等），
+     * 仅更新本次升级的业务配置项。
+     *
+     * @param  array<string, mixed>  $current
+     * @param  array<string, mixed>  $config
+     * @return array<string, mixed>
+     */
+    public static function mergeConfigSnapshot(array $current, array $config): array
+    {
+        $safeConfig = array_diff_key($config, array_flip(self::PROTECTED_SNAPSHOT_KEYS));
+
+        return array_merge($current, $safeConfig);
+    }
+
+    /**
+     * 把新配置增量写回服务主账单 config_snapshot（完整保留所有系统控制键与历史展示键）。
      *
      * @param  array<string, mixed>  $config
      */
     private function persistConfigSnapshot(Service $service, array $config): void
     {
-        $invoice = $service->invoice;
-        if (! $invoice instanceof Invoice) {
-            return;
-        }
+        DB::transaction(function () use ($service, $config): void {
+            $invoice = (int) ($service->invoice_id ?? 0) > 0
+                ? Invoice::query()->lockForUpdate()->find((int) $service->invoice_id)
+                : $service->invoice()->lockForUpdate()->first();
+            if (! $invoice instanceof Invoice) {
+                return;
+            }
 
-        $current = is_array($invoice->config_snapshot ?? null) ? $invoice->config_snapshot : [];
-        $kept = array_intersect_key($current, array_flip([
-            'product_full_path', 'product_path_segments',
-            'first_product_group_name', 'second_product_group_name', 'third_product_group_name',
-        ]));
-
-        $invoice->update(['config_snapshot' => array_merge($config, $kept)]);
+            $current = is_array($invoice->config_snapshot ?? null) ? $invoice->config_snapshot : [];
+            $invoice->forceFill([
+                'config_snapshot' => self::mergeConfigSnapshot($current, $config),
+            ])->save();
+        });
     }
 
     /**
-     * 创建配置升级账单（幂等：同服务同配置的未付升级账单直接复用）。
+     * 已支付配置升级账单履约入口（供 PaymentService 支付回调/履约分发与余额支付共用）。
+     */
+    public function fulfillPaidConfigUpgradeInvoice(Invoice $invoice): bool
+    {
+        $invoice = $invoice->fresh(['order']) ?? $invoice;
+        if ((int) $invoice->status !== InvoiceStatus::PAID
+            || InvoiceType::normalize((string) $invoice->type) !== InvoiceType::UPGRADE) {
+            return false;
+        }
+
+        $pricingSnapshot = is_array($invoice->config_pricing_snapshot ?? null) ? $invoice->config_pricing_snapshot : [];
+        $meta = is_array($pricingSnapshot['meta'] ?? null) ? $pricingSnapshot['meta'] : [];
+        if ((string) ($meta['kind'] ?? '') !== 'config_upgrade') {
+            return false;
+        }
+
+        $config = $meta['config'] ?? data_get($invoice->config_snapshot ?? [], 'config');
+        $serviceId = (int) ($invoice->service_id ?? 0);
+        if (! is_array($config) || $serviceId <= 0) {
+            return false;
+        }
+
+        return DB::transaction(function () use ($invoice, $serviceId, $config): bool {
+            $lockedService = Service::query()->lockForUpdate()->find($serviceId);
+            if (! $lockedService instanceof Service) {
+                return false;
+            }
+
+            $mainInvoice = (int) ($lockedService->invoice_id ?? 0) > 0
+                ? Invoice::query()->lockForUpdate()->find((int) $lockedService->invoice_id)
+                : $lockedService->invoice()->lockForUpdate()->first();
+            if ($mainInvoice instanceof Invoice) {
+                $current = is_array($mainInvoice->config_snapshot ?? null) ? $mainInvoice->config_snapshot : [];
+                $mainInvoice->forceFill([
+                    'config_snapshot' => self::mergeConfigSnapshot($current, $config),
+                ])->save();
+            }
+
+            if ((int) ($invoice->order_id ?? 0) > 0) {
+                $lockedOrder = Order::query()->lockForUpdate()->find((int) $invoice->order_id);
+                if ($lockedOrder instanceof Order
+                    && in_array((int) $lockedOrder->status, [OrderStatus::PAID, OrderStatus::PROCESSING], true)) {
+                    $lockedOrder->forceFill(['status' => OrderStatus::COMPLETED])->save();
+                }
+            }
+
+            return true;
+        });
+    }
+
+    /**
+     * 创建配置升级账单（幂等：服务行锁串行化，同服务同配置的未付升级账单直接复用）。
      *
      * @param  array<string, mixed>  $config
      * @param  array<string, mixed>  $oldConfig
@@ -302,82 +486,133 @@ class UpgradeService
         string $configHash,
         array $configOption,
     ): Invoice {
-        $existing = Invoice::query()
-            ->where('user_id', (int) $service->user_id)
-            ->where('service_id', (int) $service->id)
-            ->where('type', InvoiceType::UPGRADE)
-            ->where('status', InvoiceStatus::UNPAID)
-            ->latest('id')
-            ->first();
-
-        if ($existing instanceof Invoice) {
-            $meta = is_array($existing->config_pricing_snapshot ?? null)
-                ? ($existing->config_pricing_snapshot['meta'] ?? [])
-                : [];
-            if (($meta['kind'] ?? '') === 'config_upgrade' && ($meta['configoption_hash'] ?? '') === $configHash) {
-                return $existing;
-            }
-
-            $this->checkout->cancel($existing, [
-                'actor_type' => 'system',
-                'actor_user_id' => (int) $user->id,
-                'actor_name' => (string) ($user->email ?? 'system'),
-                'reason' => 'config_upgrade_invoice_replaced',
-            ]);
-        }
-
         $traceId = 'zjmf:'.(int) $user->id.':'.(int) $service->id.':config_upgrade';
         $amountFormatted = number_format($amount, 2, '.', '');
+        $invoice = null;
+        $createdNew = false;
 
-        $invoice = Invoice::query()->create([
-            'invoice_no' => Invoice::generateInvoiceNo(),
-            'user_id' => (int) $service->user_id,
-            'product_id' => (int) $product->id,
-            'product_spec_snapshot' => $this->productDisplayName($product),
-            'product_type_snapshot' => (string) $product->product_type,
-            'service_id' => (int) $service->id,
-            'type' => InvoiceType::UPGRADE,
-            'amount' => $amountFormatted,
-            'discount' => '0.00',
-            'paid_amount' => '0.00',
-            'billing_cycle' => (string) $service->billing_cycle,
-            'quantity' => 1,
-            'config_snapshot' => [
-                'config' => $config,
-                'old_config' => $oldConfig,
-            ],
-            'config_pricing_snapshot' => [
-                'base_amount' => '0.00',
-                'config_amount' => $amountFormatted,
-                'setup_fee' => '0.00',
-                'items' => [[
-                    'field' => 'config_upgrade',
-                    'label' => '配置升降级',
-                    'value_label' => $this->configDisplayLabel($config),
+        for ($attempt = 0; $attempt < 5; $attempt++) {
+            $result = DB::transaction(function () use (
+                $service,
+                $product,
+                $config,
+                $oldConfig,
+                $amountFormatted,
+                $configHash,
+                $configOption,
+                $traceId,
+            ): array {
+                $lockedService = Service::query()->lockForUpdate()->find((int) $service->id);
+                if (! $lockedService instanceof Service) {
+                    throw new BusinessException('服务不存在');
+                }
+                if ((int) $lockedService->status !== ServiceStatus::ACTIVE) {
+                    throw new BusinessException('仅已开通状态的服务支持配置升降级');
+                }
+                if (BillingCycle::normalize((string) ($lockedService->billing_cycle ?? '')) === BillingCycle::ON_TRIAL) {
+                    throw new BusinessException('试用服务不支持配置升降级，请先完成转正续费');
+                }
+
+                $existing = Invoice::query()
+                    ->where('user_id', (int) $lockedService->user_id)
+                    ->where('service_id', (int) $lockedService->id)
+                    ->where('type', InvoiceType::UPGRADE)
+                    ->where('status', InvoiceStatus::UNPAID)
+                    ->lockForUpdate()
+                    ->latest('id')
+                    ->first();
+
+                if ($existing instanceof Invoice) {
+                    $meta = is_array($existing->config_pricing_snapshot ?? null)
+                        ? ($existing->config_pricing_snapshot['meta'] ?? [])
+                        : [];
+                    if (($meta['kind'] ?? '') === 'config_upgrade'
+                        && ($meta['configoption_hash'] ?? '') === $configHash
+                        && number_format((float) ($existing->amount ?? 0), 2, '.', '') === $amountFormatted) {
+                        return ['action' => 'reused', 'invoice' => $existing];
+                    }
+
+                    return ['action' => 'cancel', 'invoice_id' => (int) $existing->id];
+                }
+
+                $created = Invoice::query()->create([
+                    'invoice_no' => Invoice::generateInvoiceNo(),
+                    'user_id' => (int) $lockedService->user_id,
+                    'product_id' => (int) $product->id,
+                    'product_spec_snapshot' => $this->productDisplayName($product),
+                    'product_type_snapshot' => (string) $product->product_type,
+                    'service_id' => (int) $lockedService->id,
+                    'type' => InvoiceType::UPGRADE,
                     'amount' => $amountFormatted,
-                ]],
-                'meta' => [
-                    'kind' => 'config_upgrade',
-                    'mode' => 'host_config_upgrade',
-                    'configoption_hash' => $configHash,
-                    'config' => $config,
-                    'old_config' => $oldConfig,
-                    'configoption' => $configOption,
-                ],
-            ],
-            'status' => InvoiceStatus::UNPAID,
-            'due_date' => now()->addDays(7),
-            'trace_id' => $traceId,
-        ]);
+                    'discount' => '0.00',
+                    'paid_amount' => '0.00',
+                    'billing_cycle' => (string) $lockedService->billing_cycle,
+                    'quantity' => 1,
+                    'config_snapshot' => [
+                        'config' => $config,
+                        'old_config' => $oldConfig,
+                    ],
+                    'config_pricing_snapshot' => [
+                        'base_amount' => '0.00',
+                        'config_amount' => $amountFormatted,
+                        'setup_fee' => '0.00',
+                        'items' => [[
+                            'field' => 'config_upgrade',
+                            'label' => '配置升降级',
+                            'value_label' => $this->configDisplayLabel($config),
+                            'amount' => $amountFormatted,
+                        ]],
+                        'meta' => [
+                            'kind' => 'config_upgrade',
+                            'mode' => 'host_config_upgrade',
+                            'configoption_hash' => $configHash,
+                            'config' => $config,
+                            'old_config' => $oldConfig,
+                            'configoption' => $configOption,
+                        ],
+                    ],
+                    'status' => InvoiceStatus::UNPAID,
+                    'due_date' => now()->addDays(7),
+                    'trace_id' => $traceId,
+                ]);
 
-        $this->invoiceService->syncProjection($invoice);
+                $this->invoiceService->syncProjection($created);
 
-        Log::info('[zjmf-upstream] 配置升级账单已创建', [
-            'user_id' => (int) $user->id,
-            'service_id' => (int) $service->id,
-            'invoice_id' => (int) $invoice->id,
-            'amount' => $amountFormatted,
-        ]);
+                return ['action' => 'created', 'invoice' => $created];
+            });
+
+            if (in_array($result['action'], ['reused', 'created'], true)) {
+                $invoice = $result['invoice'];
+                $createdNew = $result['action'] === 'created';
+                break;
+            }
+
+            $cancelInvoiceId = $result['invoice_id'];
+            if ($cancelInvoiceId > 0) {
+                $toCancel = Invoice::query()->find($cancelInvoiceId);
+                if ($toCancel instanceof Invoice && (int) $toCancel->status === InvoiceStatus::UNPAID) {
+                    $this->checkout->cancel($toCancel, [
+                        'actor_type' => 'system',
+                        'actor_user_id' => (int) $user->id,
+                        'actor_name' => (string) ($user->email ?? 'system'),
+                        'reason' => 'config_upgrade_invoice_replaced',
+                    ]);
+                }
+            }
+        }
+
+        if (! $invoice instanceof Invoice) {
+            throw new BusinessException('配置升级账单状态正在变更，请稍后重试', 40900);
+        }
+
+        if ($createdNew) {
+            Log::info('[zjmf-upstream] 配置升级账单已创建', [
+                'user_id' => (int) $user->id,
+                'service_id' => (int) $service->id,
+                'invoice_id' => (int) $invoice->id,
+                'amount' => $amountFormatted,
+            ]);
+        }
 
         return $invoice;
     }

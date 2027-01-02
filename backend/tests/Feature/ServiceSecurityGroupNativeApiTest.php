@@ -14,7 +14,6 @@ use App\Services\ClientServiceConsole\ServiceSecurityGroupService;
 use App\Services\ClientServiceConsole\ServiceTransformService;
 use App\Services\System\OperationLogService;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
-use Illuminate\Support\Facades\DB;
 use Mockery;
 use Tests\TestCase;
 
@@ -109,6 +108,7 @@ class ServiceSecurityGroupNativeApiTest extends TestCase
         $supplier = $this->makeSupplier();
         $localService = new Service;
         $localService->id = 906;
+        $localService->provision_data = ['owned_security_group_ids' => [44]];
         $runtime = $this->makeFullNativeDriver();
         $detailService = Mockery::mock(ServiceDetailService::class);
         $detailService->shouldReceive('resolveManagedSupplierAndHost')->twice()->with($localService)->andReturn([$supplier, 89]);
@@ -229,22 +229,9 @@ class ServiceSecurityGroupNativeApiTest extends TestCase
         $supplier = $this->makeSupplier();
         $localService = new Service;
         $localService->id = 909;
+        $localService->provision_data = ['owned_security_group_ids' => [44]];
         $runtime = $this->makeFullNativeDriver();
         $response = ['status' => 200, 'data' => ['list' => []]];
-
-        // 规则读取前的归属断言按 operation_logs 里的历史动作反推 owned 集合：
-        // 种一条「本服务在 89 号主机创建过 44 号安全组」的日志，断言才有可判定的前提。
-        DB::table('operation_logs')->insert([
-            'action' => 'service.console.security_group.create',
-            'module' => 'service',
-            'context' => json_encode([
-                'service_id' => 909,
-                'host_id' => 89,
-                'group_id' => 44,
-                'group_name' => '默认安全组',
-            ], JSON_UNESCAPED_UNICODE),
-            'created_at' => now(),
-        ]);
 
         $detailService = Mockery::mock(ServiceDetailService::class);
         $detailService->shouldReceive('findUserService')->once()->andReturn($localService);
@@ -343,21 +330,9 @@ class ServiceSecurityGroupNativeApiTest extends TestCase
         $supplier = $this->makeSupplier();
         $localService = new Service;
         $localService->id = 910;
+        $localService->provision_data = ['owned_security_group_ids' => [44]];
         $runtime = $this->makeFullNativeDriver();
         $response = ['status' => 200, 'msg' => '安全组已删除'];
-
-        // 删除操作严格要求目标安全组已绑定到当前主机（防止租户删共享默认组）
-        DB::table('operation_logs')->insert([
-            'action' => 'service.console.security_group.create',
-            'module' => 'service',
-            'context' => json_encode([
-                'service_id' => 910,
-                'host_id' => 89,
-                'group_id' => 44,
-                'group_name' => '默认安全组',
-            ], JSON_UNESCAPED_UNICODE),
-            'created_at' => now(),
-        ]);
 
         $detailService = Mockery::mock(ServiceDetailService::class);
         $detailService->shouldReceive('findUserService')->once()->andReturn($localService);
@@ -400,22 +375,10 @@ class ServiceSecurityGroupNativeApiTest extends TestCase
         $supplier = $this->makeSupplier();
         $localService = new Service;
         $localService->id = 911;
+        $localService->provision_data = ['owned_security_group_ids' => [44]];
         $runtime = $this->makeFullNativeDriver();
         $createResponse = ['status' => 200, 'msg' => '规则创建成功'];
         $deleteResponse = ['status' => 200, 'msg' => '规则已删除'];
-
-        // 规则变更严格要求目标安全组已绑定到当前主机（防止租户修改共享默认组规则）
-        DB::table('operation_logs')->insert([
-            'action' => 'service.console.security_group.create',
-            'module' => 'service',
-            'context' => json_encode([
-                'service_id' => 911,
-                'host_id' => 89,
-                'group_id' => 44,
-                'group_name' => '默认安全组',
-            ], JSON_UNESCAPED_UNICODE),
-            'created_at' => now(),
-        ]);
 
         $detailService = Mockery::mock(ServiceDetailService::class);
         $detailService->shouldReceive('findUserService')->twice()->andReturn($localService);

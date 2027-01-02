@@ -18,6 +18,7 @@ use App\Services\Provisioning\ServiceRenewService;
 use App\Support\OutboundEndpointPolicy;
 use App\Support\PublicHttpUrl;
 use App\Support\SecretLogData;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
 /**
@@ -263,8 +264,8 @@ class CreditService
     }
 
     /**
-     * 配置升级账单支付成功后，把升级后的配置写回服务主账单 config_snapshot，
-     * 使下次 upgrade_config_post 的差价计算基于最新配置。
+     * 配置升级账单支付成功后，把升级后的配置增量写回服务主账单 config_snapshot，
+     * 完整保留所有系统控制键（stock_reserved / fulfillment_pending / admin_manual 等）。
      */
     private function persistConfigUpgrade(Invoice $invoice): void
     {
@@ -284,18 +285,24 @@ class CreditService
             return;
         }
 
-        $service = Service::query()->with('invoice')->find($serviceId);
-        if (! $service instanceof Service || ! $service->invoice instanceof Invoice) {
-            return;
-        }
+        DB::transaction(function () use ($serviceId, $config): void {
+            $lockedService = Service::query()->lockForUpdate()->find($serviceId);
+            if (! $lockedService instanceof Service) {
+                return;
+            }
 
-        $current = is_array($service->invoice->config_snapshot ?? null) ? $service->invoice->config_snapshot : [];
-        $kept = array_intersect_key($current, array_flip([
-            'product_full_path', 'product_path_segments',
-            'first_product_group_name', 'second_product_group_name', 'third_product_group_name',
-        ]));
+            $mainInvoice = (int) ($lockedService->invoice_id ?? 0) > 0
+                ? Invoice::query()->lockForUpdate()->find((int) $lockedService->invoice_id)
+                : $lockedService->invoice()->lockForUpdate()->first();
+            if (! $mainInvoice instanceof Invoice) {
+                return;
+            }
 
-        $service->invoice->update(['config_snapshot' => array_merge($config, $kept)]);
+            $current = is_array($mainInvoice->config_snapshot ?? null) ? $mainInvoice->config_snapshot : [];
+            $mainInvoice->forceFill([
+                'config_snapshot' => UpgradeService::mergeConfigSnapshot($current, $config),
+            ])->save();
+        });
     }
 
     private function resolveServiceId(Invoice $invoice): int
