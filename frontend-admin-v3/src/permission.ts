@@ -5,7 +5,9 @@ import NProgress from 'nprogress'; // progress bar
 import { MessagePlugin } from 'tdesign-vue-next';
 import type { RouteRecordRaw } from 'vue-router';
 
+import { adminAuthApi } from '@/api/auth';
 import { acceptAdminSession, ensureAdminSession, getAdminSessionState } from '@/app/runtime/session';
+import { markTurnstileGateSynced, syncTurnstileGateState, turnstileGateState } from '@/app/runtime/turnstileGate';
 import { hasPermissionInList } from '@/constants/permissions';
 import { t } from '@/locales';
 import router from '@/router';
@@ -18,6 +20,7 @@ import { toUserMessage } from '@/utils/userMessage';
 
 // 共享在途 Promise：并发导航等待同一次 getUserInfo()，避免重复拉取与路由重入。
 let inFlightUserPromise: Promise<unknown> | null = null;
+let inFlightGatePromise: Promise<unknown> | null = null;
 
 NProgress.configure({ showSpinner: false });
 
@@ -71,6 +74,24 @@ router.beforeEach(async (to, from, next) => {
             });
           }
           await inFlightUserPromise;
+        }
+
+        if (import.meta.env.VITE_DEMO_MODE !== 'true' && !turnstileGateState.synced) {
+          if (!inFlightGatePromise) {
+            inFlightGatePromise = adminAuthApi
+              .turnstileGateStatus()
+              .then((status) => {
+                syncTurnstileGateState(status);
+              })
+              .catch(() => {
+                // 非致命：若接口不可用仍由后端 40320 兜底拦截
+              })
+              .finally(() => {
+                markTurnstileGateSynced();
+                inFlightGatePromise = null;
+              });
+          }
+          await inFlightGatePromise;
         }
 
         const requiredFeature = to.meta?.requiresFeature as string | undefined;

@@ -127,7 +127,13 @@ def _split_option_name(raw_name: str) -> tuple[str, str]:
         left, right = text.split("|", 1)
         left_clean = left.strip()
         right_clean = right.strip()
-        if left_clean and right_clean and all(ch.isalnum() or ch == "_" for ch in left_clean):
+        if (
+            left_clean
+            and right_clean
+            and left_clean.isascii()
+            and (left_clean[0].isalpha() or left_clean[0] == "_")
+            and all(ch.isalnum() or ch == "_" for ch in left_clean)
+        ):
             return left_clean, right_clean
     return "", text
 

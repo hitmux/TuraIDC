@@ -57,10 +57,10 @@ class AuthController extends Controller
         if ($captchaActive
             && $this->captchaService->getProvider() === 'turnstile'
             && is_string($result['token'] ?? null)
-            && isset($result['admin']->id)) {
+            && is_numeric($result['admin']['id'] ?? null)) {
             $this->turnstileGateService->markVerifiedForPlainToken(
                 AuthPageTurnstileGateService::SCOPE_ADMIN,
-                (int) $result['admin']->id,
+                (int) $result['admin']['id'],
                 (string) $result['token']
             );
         }

@@ -616,13 +616,12 @@ class AuthController extends Controller
     public function sendPhoneCode(SendPhoneCodeRequest $request)
     {
         $data = $request->validated();
-
-        if ($response = $this->ensureCaptchaVerified($request, CaptchaPolicyService::SCENE_PHONE_CODE)) {
-            return $response;
-        }
-
         $phone = (string) $data['phone'];
         $purpose = VerificationCodeService::normalizePurpose((string) ($data['purpose'] ?? ''));
+
+        if ($response = $this->ensureCaptchaVerified($request, CaptchaPolicyService::SCENE_PHONE_CODE, $purpose)) {
+            return $response;
+        }
 
         if ($purpose === 'login' || $purpose === 'reset_password') {
             return $this->sendAnonymousLoginCode($request, 'sms', $phone, $purpose);
@@ -714,13 +713,12 @@ class AuthController extends Controller
     public function sendEmailCode(SendEmailCodeRequest $request)
     {
         $data = $request->validated();
-
-        if ($response = $this->ensureCaptchaVerified($request, CaptchaPolicyService::SCENE_EMAIL_CODE)) {
-            return $response;
-        }
-
         $email = (string) $data['email'];
         $purpose = VerificationCodeService::normalizePurpose((string) ($data['purpose'] ?? ''));
+
+        if ($response = $this->ensureCaptchaVerified($request, CaptchaPolicyService::SCENE_EMAIL_CODE, $purpose)) {
+            return $response;
+        }
 
         if ($purpose === 'login') {
             return $this->sendAnonymousLoginCode($request, 'email', $email, 'login');
@@ -949,13 +947,13 @@ class AuthController extends Controller
      * 响应固定带 captcha_required=true：能走到错误分支说明该场景确实要求了验证，
      * 前端可据此唤起验证组件后重试。
      */
-    private function ensureCaptchaVerified(Request $request, string $scene)
+    private function ensureCaptchaVerified(Request $request, string $scene, ?string $purpose = null)
     {
         if (! $this->captchaPolicyService->requiresCaptcha($scene)) {
             return null;
         }
 
-        $result = $this->geeTestService->verify($request->input('captcha'), (string) $request->ip(), $scene);
+        $result = $this->geeTestService->verify($request->input('captcha'), (string) $request->ip(), $scene, $purpose);
 
         if (! ($result['ok'] ?? false)) {
             return $this->error(

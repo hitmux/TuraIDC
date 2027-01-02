@@ -89,7 +89,11 @@ function mapExternalPathnameToInternal(pathname: string, externalBase: string): 
     return INTERNAL_ADMIN_PREFIX;
   }
   if (pathname.startsWith(`${externalBase}/`)) {
-    return `${INTERNAL_ADMIN_PREFIX}${pathname.slice(externalBase.length)}`;
+    const suffix = pathname.slice(externalBase.length);
+    if (suffix === '/user' || suffix.startsWith('/user/')) {
+      return suffix;
+    }
+    return `${INTERNAL_ADMIN_PREFIX}${suffix}`;
   }
   return UNMATCHED_HIDDEN_PATH;
 }
@@ -100,6 +104,9 @@ function mapInternalPathnameToExternal(pathname: string, externalBase: string): 
   }
   if (pathname === '/login') {
     return `${externalBase}/login`;
+  }
+  if (pathname === '/user' || pathname.startsWith('/user/')) {
+    return `${externalBase}${pathname}`;
   }
   if (pathname.startsWith(`${INTERNAL_ADMIN_PREFIX}/`)) {
     return `${externalBase}${pathname.slice(INTERNAL_ADMIN_PREFIX.length)}`;

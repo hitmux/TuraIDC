@@ -6,7 +6,7 @@ import { createRouter, createWebHashHistory, createWebHistory } from 'vue-router
 import type { LocalizedTitle } from '@/locales';
 import { i18n, t } from '@/locales';
 
-import { createAdminWebHistory } from './adminHistory';
+import { createAdminWebHistory, UNMATCHED_HIDDEN_PATH } from './adminHistory';
 import { resolveMenuActivePath } from './menuAlias';
 
 const env = import.meta.env.MODE || 'development';
@@ -143,7 +143,12 @@ function resolveRouteTitle(meta: unknown): string {
   return title[locale as keyof LocalizedTitle] || title.zh_CN || title.en_US || '';
 }
 
-function applyDocumentTitle(meta: unknown): void {
+function applyDocumentTitle(meta: unknown, path?: string): void {
+  if (path === UNMATCHED_HIDDEN_PATH) {
+    document.title = '404';
+    return;
+  }
+
   const base = t('layout.header.adminConsole');
   const pageTitle = resolveRouteTitle(meta).trim();
 
@@ -151,11 +156,11 @@ function applyDocumentTitle(meta: unknown): void {
 }
 
 router.afterEach((to) => {
-  applyDocumentTitle(to.meta);
+  applyDocumentTitle(to.meta, to.path);
 });
 
 // 切语言时不必等下一次导航，标题跟着换
 watch(
   () => i18n.global.locale.value,
-  () => applyDocumentTitle(router.currentRoute.value.meta),
+  () => applyDocumentTitle(router.currentRoute.value.meta, router.currentRoute.value.path),
 );

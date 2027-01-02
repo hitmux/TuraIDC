@@ -236,9 +236,9 @@ class TurnstileCaptchaService
         }
 
         $clientIp = $this->stringFrom($payload, ['_client_ip', 'client_ip', 'ip']);
-        $scene = $this->stringFrom($payload, ['_scene', 'scene']);
-        $widgetScope = $this->stringFrom($payload, ['widget_scope']);
-        $useRegisterWidget = $this->shouldUseRegisterWidget($config, $scene, $widgetScope);
+        $scene = $this->stringFrom($payload, ['_scene']);
+        $purpose = $this->stringFrom($payload, ['_purpose']);
+        $useRegisterWidget = $this->shouldUseRegisterWidget($config, $scene, $purpose);
         $verifySiteKey = $useRegisterWidget ? $this->effectiveRegisterSiteKey($config) : $this->siteKey($config);
         $verifySecretKey = $useRegisterWidget ? $this->effectiveRegisterSecretKey($config) : $this->secretKey($config);
 
@@ -457,10 +457,18 @@ class TurnstileCaptchaService
 
         sdkPromise = new Promise(function (resolve, reject) {
             var settled = false;
+            var scriptEl = null;
+
+            function cleanupFailedScript() {
+                if (scriptEl && scriptEl.parentNode) {
+                    scriptEl.parentNode.removeChild(scriptEl);
+                }
+                sdkPromise = null;
+            }
 
             var timer = setTimeout(function () {
                 finish(function () {
-                    sdkPromise = null;
+                    cleanupFailedScript();
                     reject(new Error(TIMEOUT_MESSAGE));
                 });
             }, SDK_TIMEOUT_MS);
@@ -480,7 +488,7 @@ class TurnstileCaptchaService
                     if (global.turnstile) {
                         resolve(global.turnstile);
                     } else {
-                        sdkPromise = null;
+                        cleanupFailedScript();
                         reject(new Error('人机验证组件未正确加载，请联系管理员'));
                     }
                 });
@@ -488,13 +496,14 @@ class TurnstileCaptchaService
 
             function fail() {
                 finish(function () {
-                    sdkPromise = null;
+                    cleanupFailedScript();
                     reject(new Error('人机验证服务无法加载，请联系管理员'));
                 });
             }
 
             var existing = document.querySelector('script[data-turnstile-sdk="v0"]');
             if (existing) {
+                scriptEl = existing;
                 existing.addEventListener('load', succeed, { once: true });
                 existing.addEventListener('error', fail, { once: true });
 
@@ -502,6 +511,7 @@ class TurnstileCaptchaService
             }
 
             var script = document.createElement('script');
+            scriptEl = script;
             script.src = SDK_URL;
             script.async = true;
             script.defer = true;
@@ -992,11 +1002,11 @@ JS;
     }
 
     /**
-     * 判断本次 verify 是否应使用注册专用交互式 Widget 密钥。
+     * 判断本次 verify 是否应使用注册专用交互式 Widget 密钥（仅依据服务端注入的 _scene / _purpose，不信任客户端参数）。
      *
      * @param  array<string, mixed>  $config
      */
-    private function shouldUseRegisterWidget(array $config, string $scene, string $widgetScope): bool
+    private function shouldUseRegisterWidget(array $config, string $scene, string $purpose): bool
     {
         if (! $this->registerInteractiveEnabled($config) || ! $this->hasDedicatedRegisterPair($config)) {
             return false;
@@ -1006,7 +1016,7 @@ JS;
             return true;
         }
 
-        return $widgetScope === 'register' && in_array($scene, ['email_code', 'phone_code'], true);
+        return $purpose === 'register' && in_array($scene, ['email_code', 'phone_code'], true);
     }
 
     /**

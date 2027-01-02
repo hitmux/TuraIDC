@@ -54,6 +54,7 @@ const verifying = ref(false);
 const errorMessage = ref('');
 let widgetId: string | null = null;
 let unmounted = false;
+let renderSeq = 0;
 
 function cleanupWidget() {
   if (widgetId !== null && typeof window !== 'undefined' && window.turnstile?.remove) {
@@ -89,6 +90,7 @@ async function submitToken(token: string) {
 }
 
 async function renderWidget() {
+  const seq = ++renderSeq;
   cleanupWidget();
   errorMessage.value = '';
   loading.value = true;
@@ -96,13 +98,14 @@ async function renderWidget() {
   if (!turnstileGateState.siteKey) {
     try {
       const status = await adminAuthApi.turnstileGateStatus();
+      if (unmounted || seq !== renderSeq) return;
       syncTurnstileGateState(status);
     } catch {
       // 交由下方空 siteKey 提示处理
     }
   }
 
-  if (unmounted) return;
+  if (unmounted || seq !== renderSeq) return;
   if (!turnstileGateState.required) {
     loading.value = false;
     emit('verified');
@@ -117,8 +120,9 @@ async function renderWidget() {
 
   try {
     const turnstile = await loadTurnstileSdk(turnstileGateState.sdkTimeoutMs);
-    if (unmounted || !widgetContainer.value) return;
+    if (unmounted || seq !== renderSeq || !widgetContainer.value) return;
 
+    cleanupWidget();
     widgetId = turnstile.render(widgetContainer.value, {
       sitekey: turnstileGateState.siteKey,
       theme: turnstileGateState.theme,
@@ -141,9 +145,13 @@ async function renderWidget() {
       },
     });
   } catch (error: unknown) {
-    errorMessage.value = error instanceof Error ? error.message : '人机验证加载失败，请重试';
+    if (seq === renderSeq) {
+      errorMessage.value = error instanceof Error ? error.message : '人机验证加载失败，请重试';
+    }
   } finally {
-    loading.value = false;
+    if (seq === renderSeq) {
+      loading.value = false;
+    }
   }
 }
 
@@ -181,6 +189,8 @@ onBeforeUnmount(() => {
 </script>
 <style scoped lang="less">
 .turnstile-auth-gate {
+  flex: 1;
+  width: 100%;
   display: flex;
   align-items: center;
   justify-content: center;

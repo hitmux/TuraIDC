@@ -19,8 +19,10 @@
         <t-header><layout-header /> </t-header>
         <t-layout :class="mainLayoutCls">
           <layout-side-nav />
-          <turnstile-auth-gate v-if="turnstileGateRequired" @verified="handleTurnstileVerified" />
-          <layout-content v-else :key="turnstileUnlockSeq" />
+          <t-content>
+            <turnstile-auth-gate v-if="turnstileGateRequired" @verified="handleTurnstileVerified" />
+            <layout-content v-else :key="turnstileUnlockSeq" />
+          </t-content>
         </t-layout>
       </t-layout>
     </template>

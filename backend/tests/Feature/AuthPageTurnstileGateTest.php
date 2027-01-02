@@ -8,11 +8,13 @@ use App\Models\AdminUser;
 use App\Models\Role;
 use App\Models\User;
 use App\Services\Auth\AuthPageTurnstileGateService;
+use App\Services\Auth\GeeTestService;
 use App\Support\AdminPermissions;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Http\Client\Request as HttpClientRequest;
 use Illuminate\Routing\Middleware\ThrottleRequests;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 use Tests\TestCase;
@@ -228,6 +230,56 @@ final class AuthPageTurnstileGateTest extends TestCase
             ->getJson('/api/v2/client/orders')
             ->assertStatus(403)
             ->assertJsonPath('code', AuthPageTurnstileGateService::REQUIRED_ERROR_CODE);
+    }
+
+    public function test_admin_password_login_with_turnstile_pre_verifies_auth_gate(): void
+    {
+        $admin = $this->createAdminUser(['username' => 'gatepreverify']);
+
+        $captchaServiceMock = $this->createMock(GeeTestService::class);
+        $captchaServiceMock->method('isEnabled')->willReturn(true);
+        $captchaServiceMock->method('getProvider')->willReturn('turnstile');
+        $captchaServiceMock->method('verify')->willReturn(['ok' => true]);
+        $this->app->instance(GeeTestService::class, $captchaServiceMock);
+
+        $loginRes = $this->postJson('/api/v2/admin/login', [
+            'username' => $admin->username,
+            'password' => 'TestPass@123456',
+            'captcha' => ['token' => 'login-turnstile-ok'],
+        ])
+            ->assertOk()
+            ->assertJsonPath('code', 0);
+
+        $token = (string) $loginRes->json('data.token');
+        $this->assertNotSame('', $token);
+
+        // 登录阶段已通过 Turnstile 验证时，刚签发的管理端会话应直接放行门禁，不再二次弹窗
+        $this->withHeader('Authorization', 'Bearer '.$token)
+            ->getJson('/api/v2/admin/security/policy')
+            ->assertOk()
+            ->assertJsonPath('code', 0);
+    }
+
+    public function test_unsalted_legacy_md5_client_login_is_rejected_when_authcode_is_empty(): void
+    {
+        config()->set('security_access.turnstile_gate.enabled', false);
+        config()->set('security_access.legacy_password.zjmf_authcode', '');
+
+        $captchaMock = $this->createMock(GeeTestService::class);
+        $captchaMock->method('isEnabled')->willReturn(false);
+        $this->app->instance(GeeTestService::class, $captchaMock);
+
+        $user = $this->createClientUser();
+        DB::table('users')
+            ->where('id', $user->id)
+            ->update(['password' => '###'.md5('LegacyPlain@123')]);
+
+        $this->postJson('/api/v2/client/login', [
+            'account' => $user->email,
+            'password' => 'LegacyPlain@123',
+        ])
+            ->assertStatus(422)
+            ->assertJsonPath('code', 40100);
     }
 
     private function createClientUser(array $attributes = []): User

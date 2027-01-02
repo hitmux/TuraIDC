@@ -16,6 +16,7 @@ export interface TurnstileGatePayload {
 }
 
 export interface TurnstileGateState {
+  synced: boolean;
   enabled: boolean;
   required: boolean;
   verified: boolean;
@@ -33,6 +34,7 @@ const DEFAULT_SDK_URL = 'https://challenges.cloudflare.com/turnstile/v0/api.js?r
 export const TURNSTILE_GATE_REQUIRED_CODE = 40320;
 
 export const turnstileGateState = reactive<TurnstileGateState>({
+  synced: false,
   enabled: false,
   required: false,
   verified: true,
@@ -66,6 +68,7 @@ export function syncTurnstileGateState(raw: unknown): void {
   const enabled = payload.enabled === true && Boolean(String(payload.site_key || '').trim());
   const verified = !enabled || payload.verified === true || payload.required === false;
 
+  turnstileGateState.synced = true;
   turnstileGateState.enabled = enabled;
   turnstileGateState.verified = verified;
   turnstileGateState.required = enabled && !verified;
@@ -94,6 +97,7 @@ export function requireTurnstileGateFromError(payload: unknown): boolean {
       verified: false,
     });
   } else {
+    turnstileGateState.synced = true;
     turnstileGateState.enabled = true;
     turnstileGateState.verified = false;
     turnstileGateState.required = true;
@@ -102,7 +106,12 @@ export function requireTurnstileGateFromError(payload: unknown): boolean {
   return true;
 }
 
+export function markTurnstileGateSynced(): void {
+  turnstileGateState.synced = true;
+}
+
 export function resetTurnstileGateState(): void {
+  turnstileGateState.synced = false;
   turnstileGateState.enabled = false;
   turnstileGateState.required = false;
   turnstileGateState.verified = true;

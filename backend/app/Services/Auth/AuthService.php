@@ -1996,6 +1996,16 @@ class AuthService
 
     private function verifyPassword(#[\SensitiveParameter] string $plaintext, #[\SensitiveParameter] string $stored, bool &$needsPasswordRehash = false): bool
     {
+        $isBcrypt = $this->isBcryptHash($stored);
+
+        // 非 bcrypt 存量哈希仅在显式配置 ZJMF_LEGACY_PASSWORD_AUTHCODE 时放行旧密码验证器链，
+        // 避免留空关闭迁移窗口后仍落入插件侧无盐 MD5 验证器。
+        if (! $isBcrypt && (string) config('security_access.legacy_password.zjmf_authcode', '') === '') {
+            Hash::check($plaintext, self::PASSWORD_TIMING_GUARD_HASH);
+
+            return false;
+        }
+
         $legacyMatched = $this->legacyPasswordVerifier->verify($plaintext, $stored, $needsPasswordRehash);
         if ($legacyMatched !== null) {
             if (! $legacyMatched) {
@@ -2006,7 +2016,7 @@ class AuthService
             return $legacyMatched;
         }
 
-        if ($this->isBcryptHash($stored)) {
+        if ($isBcrypt) {
             if (! Hash::check($plaintext, $stored)) {
                 return false;
             }

@@ -146,7 +146,7 @@ window.initGeetest4 = window.initGeetest4 || function (options, callback) {
 JS;
     }
 
-    public function verify(mixed $payload, ?string $clientIp = null, ?string $scene = null): array
+    public function verify(mixed $payload, ?string $clientIp = null, ?string $scene = null, ?string $purpose = null): array
     {
         if (! $this->isEnabled()) {
             return ['ok' => true];
@@ -156,9 +156,14 @@ JS;
             return ['ok' => false, 'message' => '请先完成行为验证'];
         }
 
+        // 服务端元数据字段始终由服务端覆写或清除，防止客户端在 captcha 载荷中伪造 _scene / _purpose 降级验证策略。
+        unset($payload['_scene'], $payload['_purpose']);
         $payload['_client_ip'] = trim((string) ($clientIp ?? ''));
         if ($scene !== null && trim($scene) !== '') {
             $payload['_scene'] = trim($scene);
+        }
+        if ($purpose !== null && trim($purpose) !== '') {
+            $payload['_purpose'] = trim($purpose);
         }
 
         $result = $this->executePlugin('captcha.verify', $payload);

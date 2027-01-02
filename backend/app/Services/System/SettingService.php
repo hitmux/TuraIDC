@@ -226,7 +226,8 @@ class SettingService
 
         return [
             'enabled' => $asBool($pick('ffraud_enabled'), $defaults['ffraud_enabled']),
-            'api_base' => rtrim(trim((string) $pick('ffraud_api_base')), '/') ?: 'https://api.ffraud.com',
+            // api_base 仅由服务端环境变量/配置决定，禁止被可写数据库设置覆盖导致 API Key 外泄至第三方域名
+            'api_base' => $defaults['ffraud_api_base'] !== '' ? $defaults['ffraud_api_base'] : 'https://api.ffraud.com',
             'api_key' => $apiKey,
             'timeout_seconds' => max(2, min(15, (int) $pick('ffraud_timeout_seconds'))),
             'cache_ttl_ip_seconds' => max(30, min(86400, (int) $pick('ffraud_cache_ttl_ip_seconds'))),
@@ -932,10 +933,26 @@ class SettingService
 
         $this->validateAutomationScheduleSettings($group, $settings);
         $this->validateLogArchiveSettings($group, $settings);
+        $this->validateSecurityAccessSettings($group, $settings);
         $this->validateReferralCookieTtl($group, $settings);
         $settings = $this->prepareAccountPolicySettings($group, $settings);
 
         return $settings;
+    }
+
+    private function validateSecurityAccessSettings(string $group, array $settings): void
+    {
+        if (strcasecmp($group, self::SECURITY_ACCESS_GROUP) !== 0) {
+            return;
+        }
+
+        foreach (array_keys($settings) as $key) {
+            if (strcasecmp(rtrim((string) $key), 'ffraud_api_base') === 0) {
+                throw ValidationException::withMessages([
+                    'settings.ffraud_api_base' => 'FFraud 服务端接口基地址仅允许通过服务端环境变量配置，禁止经由后台设置修改',
+                ]);
+            }
+        }
     }
 
     private function validateReferralCookieTtl(string $group, array $settings): void

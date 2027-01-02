@@ -64,6 +64,16 @@ class MofangConfigOptionsMigratorTest(unittest.TestCase):
         self.assertEqual(result[10][0]["qty_minimum"], 1)
         self.assertEqual(result[10][0]["qty_maximum"], 8)
 
+    def test_non_ascii_or_numeric_pipe_prefix_falls_back_to_type_field_map(self):
+        links = [{"id": 1, "gid": 900, "pid": 42}]
+        options_by_id = {
+            101: {"id": 101, "gid": 900, "option_name": "12|操作系统", "option_type": 5, "order": 1, "hidden": 0},
+            102: {"id": 102, "gid": 900, "option_name": "内存|Memory", "option_type": 8, "order": 2, "hidden": 0},
+        }
+        result = _build_config_options(links, options_by_id, {}, {900: list(options_by_id.values())})
+        self.assertEqual([item["field"] for item in result[42]], ["os", "memory"])
+        self.assertEqual([item["name"] for item in result[42]], ["12|操作系统", "内存|Memory"])
+
 
 if __name__ == "__main__":
     unittest.main()

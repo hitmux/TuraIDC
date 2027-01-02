@@ -111,6 +111,49 @@ final class RegisterInteractiveTurnstileAndFfraudTest extends TestCase
                 && ($request['secret'] ?? '') === $primaryFixtureVal
                 && ($request['response'] ?? '') === $loginChallengeVal;
         });
+
+        // 注册发码必须依据服务端注入的 _purpose=register 强制走 register_secret_key，
+        // 即使客户端篡改或省略 widget_scope 也无法降级到主无感 Widget 密钥
+        $registerEmailCodeChallenge = implode('-', ['register', 'email', 'code', 'fixture', '1']);
+        $verifyRegisterCode = $plugin->execute([
+            'action' => 'captcha.verify',
+            'config' => $config,
+            'payload' => [
+                'token' => $registerEmailCodeChallenge,
+                '_scene' => 'email_code',
+                '_purpose' => 'register',
+                'widget_scope' => 'default',
+                '_client_ip' => '203.0.113.10',
+            ],
+        ]);
+        $this->assertTrue($verifyRegisterCode['success']);
+
+        Http::assertSent(static function (HttpClientRequest $request) use ($registerFixtureVal, $registerEmailCodeChallenge): bool {
+            return $request->url() === 'https://challenges.cloudflare.com/turnstile/v0/siteverify'
+                && ($request['secret'] ?? '') === $registerFixtureVal
+                && ($request['response'] ?? '') === $registerEmailCodeChallenge;
+        });
+
+        // 非注册发码（purpose=login）即使客户端伪造 widget_scope=register 仍使用主 secret_key
+        $loginEmailCodeChallenge = implode('-', ['login', 'email', 'code', 'fixture', '1']);
+        $verifyLoginCode = $plugin->execute([
+            'action' => 'captcha.verify',
+            'config' => $config,
+            'payload' => [
+                'token' => $loginEmailCodeChallenge,
+                '_scene' => 'email_code',
+                '_purpose' => 'login',
+                'widget_scope' => 'register',
+                '_client_ip' => '203.0.113.10',
+            ],
+        ]);
+        $this->assertTrue($verifyLoginCode['success']);
+
+        Http::assertSent(static function (HttpClientRequest $request) use ($primaryFixtureVal, $loginEmailCodeChallenge): bool {
+            return $request->url() === 'https://challenges.cloudflare.com/turnstile/v0/siteverify'
+                && ($request['secret'] ?? '') === $primaryFixtureVal
+                && ($request['response'] ?? '') === $loginEmailCodeChallenge;
+        });
     }
 
     public function test_ffraud_keyless_blocks_high_risk_ip_and_disposable_or_typo_email_at_registration(): void
@@ -326,6 +369,17 @@ final class RegisterInteractiveTurnstileAndFfraudTest extends TestCase
             ->assertJsonPath('data.ffraud.has_api_key', false);
 
         $this->assertSame('', (string) ($service->config()['api_key'] ?? ''));
+
+        // 5. 禁止通过通用后台设置接口篡改 ffraud_api_base，且即便数据库已有残留行也忽略之（防 API Key 外泄）
+        $this->postJson('/api/v2/admin/settings', [
+            'group' => SettingService::SECURITY_ACCESS_GROUP,
+            'settings' => [
+                'ffraud_api_base' => 'https://attacker.example',
+            ],
+        ])->assertStatus(422);
+
+        Setting::setValue(SettingService::SECURITY_ACCESS_GROUP, 'ffraud_api_base', 'https://attacker.example');
+        $this->assertSame('https://api.ffraud.com.test', (string) ($service->config()['api_base'] ?? ''));
     }
 
     public function test_turnstile_register_keys_stay_symmetric_when_incomplete_or_disabled(): void
