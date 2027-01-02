@@ -6,6 +6,7 @@ import { createRouter, createWebHashHistory, createWebHistory } from 'vue-router
 import type { LocalizedTitle } from '@/locales';
 import { i18n, t } from '@/locales';
 
+import { createAdminWebHistory, UNMATCHED_HIDDEN_PATH } from './adminHistory';
 import { resolveMenuActivePath } from './menuAlias';
 
 const env = import.meta.env.MODE || 'development';
@@ -107,12 +108,15 @@ export const getActive = (maxLevel = 3): string => {
 };
 
 const router = createRouter({
-  // 演示站用 hash 路由。管理端路由本身带 /admin 前缀，所以 base 仍是 '/'，
-  // 静态资源前缀由 Vite base（VITE_BASE_URL=/admin/）负责，两者互不牵连。
+  // 演示站用 hash 路由。默认部署（/ 或 /admin/）沿用 createWebHistory('/')；
+  // 配置了自定义隐藏管理入口（如 ADMIN_URL=https://example.com/control-7a91c4e6）时，
+  // 由 createAdminWebHistory 在应用层将内部 /admin/* 与外部隐藏前缀双向映射，对外不泄露 /admin。
   history:
     import.meta.env.VITE_DEMO_MODE === 'true'
       ? createWebHashHistory('/')
-      : createWebHistory(env === 'site' ? '/starter/vue-next/' : '/'),
+      : env === 'site'
+        ? createWebHistory('/starter/vue-next/')
+        : createAdminWebHistory(import.meta.env.BASE_URL),
   routes: allRoutes,
   scrollBehavior() {
     return {
@@ -139,7 +143,12 @@ function resolveRouteTitle(meta: unknown): string {
   return title[locale as keyof LocalizedTitle] || title.zh_CN || title.en_US || '';
 }
 
-function applyDocumentTitle(meta: unknown): void {
+function applyDocumentTitle(meta: unknown, path?: string): void {
+  if (path === UNMATCHED_HIDDEN_PATH) {
+    document.title = '404';
+    return;
+  }
+
   const base = t('layout.header.adminConsole');
   const pageTitle = resolveRouteTitle(meta).trim();
 
@@ -147,11 +156,11 @@ function applyDocumentTitle(meta: unknown): void {
 }
 
 router.afterEach((to) => {
-  applyDocumentTitle(to.meta);
+  applyDocumentTitle(to.meta, to.path);
 });
 
 // 切语言时不必等下一次导航，标题跟着换
 watch(
   () => i18n.global.locale.value,
-  () => applyDocumentTitle(router.currentRoute.value.meta),
+  () => applyDocumentTitle(router.currentRoute.value.meta, router.currentRoute.value.path),
 );

@@ -4,7 +4,9 @@ import { resolveSafeInternalPath } from '@turaidc/shared/runtime';
 import NProgress from 'nprogress';
 import { MessagePlugin } from 'tdesign-vue-next';
 
+import { clientAuthApi } from '@/api/auth';
 import { ensureClientSession, getClientSessionState, isClientLoggedIn } from '@/app/runtime/session';
+import { markTurnstileGateSynced, syncTurnstileGateState, turnstileGateState } from '@/app/runtime/turnstileGate';
 import { useSiteBrandingStore } from '@/app/stores/siteBranding';
 import { t } from '@/locales';
 import router from '@/router';
@@ -16,6 +18,7 @@ const dynamicImportErrorPattern = /Failed to fetch dynamically imported module|I
 
 // 共享在途 Promise：并发导航等待同一次 getUserInfo()，避免布尔锁导致的竞态放行。
 let inFlightUserPromise: Promise<unknown> | null = null;
+let inFlightGatePromise: Promise<unknown> | null = null;
 
 NProgress.configure({ showSpinner: false });
 
@@ -87,6 +90,26 @@ router.beforeEach(async (to, _from, next) => {
           return;
         }
       }
+    }
+
+    // 非 auth/info 路径登录后（Passkey / 2FA / 验证码 / 第三方 OAuth 等），
+    // 在进入受保护视图前补同步一次门禁状态，避免首屏闪现受保护页面或漏弹门禁。
+    if (!turnstileGateState.synced) {
+      if (!inFlightGatePromise) {
+        inFlightGatePromise = clientAuthApi
+          .turnstileGateStatus()
+          .then((res) => {
+            syncTurnstileGateState(res.data);
+          })
+          .catch(() => {
+            // 非致命：若接口不可用仍由后端 40320 兜底拦截
+          })
+          .finally(() => {
+            markTurnstileGateSynced();
+            inFlightGatePromise = null;
+          });
+      }
+      await inFlightGatePromise;
     }
   }
 

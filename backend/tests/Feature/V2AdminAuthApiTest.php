@@ -64,7 +64,7 @@ class V2AdminAuthApiTest extends TestCase
             ->assertJsonPath('data.admin.id', $admin->id)
             ->assertJsonPath('data.admin.permissions.0', AdminPermissions::ORDER_LIST);
 
-        $this->assertSame(['admin', 'features'], array_keys($response->json('data')));
+        $this->assertSame(['admin', 'features', 'turnstile_gate'], array_keys($response->json('data')));
         $this->assertSame($this->adminProfileWhitelist(), array_keys($response->json('data.admin')));
         $this->assertNoSensitiveKeys($response->json());
         $this->assertLessThan(100 * 1024, strlen((string) $response->getContent()));

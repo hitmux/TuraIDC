@@ -113,6 +113,8 @@ Route::post('/auth/social/oauth/exchange', [OAuthController::class, 'exchange'])
 
 Route::middleware(['auth:sanctum', 'ensure.client'])->group(function (): void {
     Route::get('/auth/info', [AuthController::class, 'info']);
+    Route::get('/auth/turnstile-gate', [AuthController::class, 'turnstileGateStatus']);
+    Route::post('/auth/turnstile-verify', [AuthController::class, 'verifyTurnstileGate'])->middleware('throttle:20,1,client-auth-turnstile-verify');
     Route::post('/auth/logout', [AuthController::class, 'logout']);
     Route::put('/password', [AuthController::class, 'updatePassword'])->middleware(['forbid.impersonated.mutation', 'throttle:5,1,client-auth-password-update']);
     Route::put('/auth/profile', [AuthController::class, 'updateProfile']);

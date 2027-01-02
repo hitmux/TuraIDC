@@ -94,6 +94,13 @@
       "verifying": "Verifying",
       "solved": "Verified",
       "failed": "Verification failed"
+    },
+    "turnstileAuthGate": {
+      "title": "Complete human verification to continue to the console",
+      "description": "To protect your account and cloud resources, complete a one-time human verification before accessing authenticated console pages.",
+      "loadingText": "Loading Cloudflare Turnstile...",
+      "retry": "Verify again",
+      "logout": "Sign out"
     }
   },
   "layout": {
@@ -1526,7 +1533,9 @@
       "socialBindingHint": "Your authorized third-party account will be linked automatically after sign-up.",
       "cancelSocialBinding": "Switch to standard sign-up",
       "agreeSep": ", ",
-      "refundPolicyName": "Refund Policy"
+      "refundPolicyName": "Refund Policy",
+      "emailTypoHint": "Did you mean",
+      "captchaRetry": "Verification failed to load. Click to retry"
     },
     "forgotPassword": {
       "captchaRequired": "Please Complete the CAPTCHA First",

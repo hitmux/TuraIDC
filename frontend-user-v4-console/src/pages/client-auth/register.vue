@@ -37,7 +37,14 @@
             clearable
             autocomplete="username"
             :placeholder="$t('clientAuth.register.accountPlaceholder')"
+            @change="emailSuggestion = ''"
           />
+          <div v-if="emailSuggestion" class="client-auth-email-suggestion">
+            <span>{{ $t('clientAuth.register.emailTypoHint') }}</span>
+            <button type="button" class="client-auth-email-suggestion__btn" @click="applyEmailSuggestion">
+              {{ emailSuggestion }}
+            </button>
+          </div>
         </div>
       </t-form-item>
 
@@ -137,8 +144,14 @@
         </div>
       </t-form-item>
 
-      <!-- inline 形态（Turnstile）的验证组件落点：点击时就地加载，无感通过时不占位 -->
-      <div v-show="renderMode === 'inline'" ref="captchaContainer" class="client-auth-captcha"></div>
+      <!-- 注册交互式 Turnstile 验证组件落点：内联常驻展示并支持加载失败重试 -->
+      <div v-show="captchaSlotVisible" class="client-auth-captcha client-auth-captcha--interactive">
+        <div v-if="captchaPending" class="client-auth-captcha__placeholder" aria-hidden="true"></div>
+        <t-link v-if="captchaInitError" theme="primary" class="client-auth-captcha__retry" @click="handleCaptchaRetry">
+          {{ $t('clientAuth.register.captchaRetry') }}
+        </t-link>
+        <div ref="captchaContainer" class="client-auth-captcha__host"></div>
+      </div>
 
       <!-- 注册必须显式同意服务条款、退款协议与隐私政策 -->
       <t-form-item>
@@ -213,6 +226,13 @@ interface RegisterForm {
 interface RuntimeHandledError {
   __handled?: boolean;
   message?: string;
+  response?: {
+    data?: {
+      data?: {
+        did_you_mean?: unknown;
+      };
+    };
+  };
 }
 
 const route = useRoute();
@@ -227,17 +247,48 @@ const showConfirmPassword = ref(false);
 // 验证 SDK 在点击提交时才加载。渲染形态由后端下发：
 // popup（极验）由插件自行弹窗，inline（Turnstile）则渲染进按钮上方的容器。
 const captchaContainer = ref<HTMLElement>();
+const emailSuggestion = ref('');
 const {
   loading: captchaLoading,
+  enabled: captchaEnabled,
+  initialized: captchaInitialized,
+  ready: captchaReady,
+  initError: captchaInitError,
   renderMode,
   runWithCaptcha,
   prepare: prepareCaptcha,
 } = useGeeTestCaptcha({
   appendTo: captchaContainer,
+  scene: 'client_register',
+  interactive: true,
+  action: 'client_register',
   onPrompt: () => MessagePlugin.warning(t('clientAuth.register.captchaRequired')),
   // 本页涉及注册提交与发码两类动作，任一场景开启即需要验证
   scenes: ['client_register', 'email_code', 'phone_code'],
 });
+
+const captchaNeedsSlot = computed(() => captchaEnabled.value && renderMode.value === 'inline');
+const captchaPending = computed(
+  () => captchaNeedsSlot.value && !captchaReady.value && !captchaInitError.value && captchaInitialized.value,
+);
+const captchaSlotVisible = computed(() => captchaNeedsSlot.value || Boolean(captchaInitError.value));
+
+function handleCaptchaRetry() {
+  void prepareCaptcha();
+}
+
+function captureEmailSuggestion(error: unknown) {
+  const suggestion = (error as RuntimeHandledError | null)?.response?.data?.data?.did_you_mean;
+  if (typeof suggestion === 'string' && suggestion.trim()) {
+    emailSuggestion.value = suggestion.trim();
+  }
+}
+
+function applyEmailSuggestion() {
+  if (!emailSuggestion.value) return;
+  form.account = emailSuggestion.value;
+  emailSuggestion.value = '';
+}
 let countdownTimer: ReturnType<typeof setInterval> | null = null;
 
 const form = reactive<RegisterForm>({
@@ -405,6 +456,7 @@ async function handleSendCode() {
     );
     startCountdown();
   } catch (error: unknown) {
+    captureEmailSuggestion(error);
     const runtimeError = error as RuntimeHandledError;
     if (!runtimeError.__handled) {
       MessagePlugin.error(toUserMessage(runtimeError.message, t('clientAuth.codeSendFailed')));
@@ -511,6 +563,7 @@ async function runRegister() {
     MessagePlugin.success(t('clientAuth.register.success'));
     await router.push(redirectPath.value);
   } catch (error: unknown) {
+    captureEmailSuggestion(error);
     const runtimeError = error as RuntimeHandledError;
     if (!runtimeError.__handled) {
       MessagePlugin.error(toUserMessage(runtimeError.message, t('clientAuth.register.failed')));
@@ -530,11 +583,6 @@ onMounted(() => {
     hasSocialRegister.value = false;
     socialSessionExpired.value = true;
     clearSocialQuery();
-  }
-
-  // inline 形态：页面加载即渲染验证组件，用户可提前完成挑战并保留已验证状态
-  if (renderMode.value === 'inline') {
-    void prepareCaptcha();
   }
 });
 
@@ -577,5 +625,52 @@ onBeforeUnmount(() => {
   margin: 0.25rem 0 0;
   color: var(--td-error-color, #d54941);
   font-size: 0.75rem;
+}
+
+.client-auth-email-suggestion {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--td-text-color-secondary);
+
+  &__btn {
+    border: 0;
+    padding: 0;
+    background: transparent;
+    color: var(--td-brand-color);
+    font-size: inherit;
+    cursor: pointer;
+
+    &:hover {
+      text-decoration: underline;
+    }
+  }
+}
+
+.client-auth-captcha--interactive {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.client-auth-captcha__placeholder {
+  width: 300px;
+  max-width: 100%;
+  height: 65px;
+  border-radius: var(--td-radius-medium, 6px);
+  background: var(--td-bg-color-secondarycontainer, #f3f3f3);
+}
+
+.client-auth-captcha__host {
+  display: flex;
+  justify-content: center;
+  width: 100%;
+}
+
+.client-auth-captcha__retry {
+  font-size: 13px;
 }
 </style>

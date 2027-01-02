@@ -37,6 +37,10 @@ export const clientAuthApi = {
     postEnvelope<ClientAuthSessionPayload>('/v2/client/login/2fa', data),
   captchaConfig: () => request.get('/v2/client/auth/captcha-config'),
   info: () => getEnvelope<ClientUserInfo>('/v2/client/auth/info'),
+  turnstileGateStatus: () =>
+    getEnvelope<Record<string, unknown>>('/v2/client/auth/turnstile-gate', SILENT_ERROR_CONFIG),
+  verifyTurnstileGate: (token: string) =>
+    postEnvelope<Record<string, unknown>>('/v2/client/auth/turnstile-verify', { token }, SILENT_ERROR_CONFIG),
   updateProfile: (data: Record<string, unknown>) => request.put('/v2/client/auth/profile', data),
   changePassword: (data: Record<string, unknown>) => request.put('/v2/client/password', data),
   updatePhone: (data: ClientUpdatePhonePayload) => request.put('/v2/client/auth/phone', data),

@@ -11,7 +11,7 @@
            426-474 会把后端下发的相对 script_url 解析到 API 源站（那是跨源脚本，见 vite 插件注入）；
            gt4.js 运行期还会加载 gcaptcha4.* / static.* 并埋点，只放 static 会初始化失败。
          · 人机验证插件外链脚本：相对 script_url 解析到 API 源站（Nginx CSP 的 script-src 放行实际 API 源站）；
-           若使用 Cloudflare Turnstile 等独立第三方域名，按 deploy/nginx/frontend-csp.conf 注释追加。
+           已默认放行 Cloudflare Turnstile（https://challenges.cloudflare.com）。
          · 'self' 与图标：t-icon 默认从本地包体引入，不外链远程雪碧图。
          · style-src 'unsafe-inline'：TDesign 运行时注入样式；+ 极验 gt4.js 动态插入的 gcaptcha4.css。
          · frame-src alipays:：充值页用隐藏 iframe 拉起支付宝 App（src/domains/finance/useRecharge.ts:405-427）。
@@ -20,7 +20,7 @@
            VITE_API_BASE_URL 决定，静态 HTML 写不死；connect-src 含 wss: 与 Nginx CSP 的 /ws/vnc 对齐；开发态 http 源站由 vite 插件注入。 -->
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://static.geetest.com https://static.geevisit.com https://gcaptcha4.geetest.com https://gcaptcha4.geevisit.com https://gcaptcha4.gsensebot.com https://monitor.geetest.com; style-src 'self' 'unsafe-inline' https://static.geetest.com https://static.geevisit.com; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' https: wss:; media-src 'self' https: blob:; frame-src 'self' https: alipays:; object-src 'none'; base-uri 'self'; form-action 'self'"
+      content="default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://challenges.cloudflare.com https://static.geetest.com https://static.geevisit.com https://gcaptcha4.geetest.com https://gcaptcha4.geevisit.com https://gcaptcha4.gsensebot.com https://monitor.geetest.com; style-src 'self' 'unsafe-inline' https://static.geetest.com https://static.geevisit.com; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' https: wss:; media-src 'self' https: blob:; frame-src 'self' https: alipays:; object-src 'none'; base-uri 'self'; form-action 'self'"
     />
     <!-- 首访不预置默认品牌图标：中性占位，缓存脚本或站点配置接口返回后再替换 -->
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3C/svg%3E" />

@@ -80,6 +80,15 @@ export const adminAuthApi = {
       },
     }),
   info: () => request.get({ url: '/v2/admin/auth/info' }),
+  turnstileGateStatus: () => request.get({ url: '/v2/admin/auth/turnstile-gate' }),
+  verifyTurnstileGate: (token: string) =>
+    request.post({
+      url: '/v2/admin/auth/turnstile-verify',
+      data: { token },
+      requestOptions: {
+        retry: { count: 0, delay: 1000 },
+      },
+    }),
   updateProfile: (data: AdminProfilePayload) => request.put({ url: '/v2/admin/auth/profile', data }),
   updatePassword: (data: AdminPasswordPayload) => request.put({ url: '/v2/admin/auth/password', data }),
   logout: () => request.post({ url: '/v2/admin/auth/logout' }),

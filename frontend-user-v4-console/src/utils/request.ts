@@ -19,6 +19,7 @@ import {
   observeClientSession,
   removeClientSession,
 } from '@/app/runtime/session';
+import { requireTurnstileGateFromError, TURNSTILE_GATE_REQUIRED_CODE } from '@/app/runtime/turnstileGate';
 import { i18n } from '@/locales';
 import router from '@/router';
 import type { ClientAccountPolicyItem } from '@/types/client';
@@ -277,6 +278,14 @@ httpClient.interceptors.response.use(
         return Promise.reject(new Error(msg));
       }
 
+      if (res.code === TURNSTILE_GATE_REQUIRED_CODE && requireTurnstileGateFromError(res)) {
+        const gateErr = new Error(msg) as RuntimeHandledError;
+        gateErr.__handled = true;
+        gateErr.response = { ...response, data: res };
+        gateErr.config = response.config;
+        return Promise.reject(gateErr);
+      }
+
       // 账户策略拦截（40301 + data.scope=account_policy）：对话框带直达按钮，不落成裸 toast。
       // 其他 40301（例如服务面板访问凭证失效）没有 scope，继续走下面的普通错误提示。
       const policyMissingItems =
@@ -317,6 +326,15 @@ httpClient.interceptors.response.use(
     // `data.scope === 'account_policy'`；没有 scope 的 40301 仍按普通错误提示处理。
     const errorResponseData = (error.response?.data ?? null) as { code?: unknown; message?: unknown } | null;
     const businessCode = Number(errorResponseData?.code ?? 0);
+    if (businessCode === TURNSTILE_GATE_REQUIRED_CODE && requireTurnstileGateFromError(error.response?.data)) {
+      const gateMessage = toUserMessage(errorResponseData?.message, i18n.global.t('common.errors.requestFailed'));
+      const gateErr = new Error(gateMessage) as RuntimeHandledError;
+      gateErr.__handled = true;
+      gateErr.response = error.response;
+      gateErr.config = error.config;
+      return Promise.reject(gateErr);
+    }
+
     const policyMissingItems =
       businessCode === ACCOUNT_POLICY_REQUIRED_CODE ? resolveAccountPolicyMissingItems(error.response?.data) : null;
 

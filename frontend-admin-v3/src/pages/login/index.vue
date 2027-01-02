@@ -1,8 +1,16 @@
 <template>
   <div class="login-container">
+    <div class="login-theme-switch">
+      <t-radio-group :value="themeMode" size="small" variant="default-filled" @change="handleThemeModeChange">
+        <t-radio-button value="light">{{ $t('layout.setting.theme.options.light') }}</t-radio-button>
+        <t-radio-button value="dark">{{ $t('layout.setting.theme.options.dark') }}</t-radio-button>
+        <t-radio-button value="auto">{{ $t('layout.setting.theme.options.auto') }}</t-radio-button>
+      </t-radio-group>
+    </div>
     <div class="login-card">
       <div class="login-header">
-        <h1>{{ $t('login.consoleTitle') }}</h1>
+        <img :src="hitmuxLogoUrl" class="login-brand-logo" :alt="$t('common.appName')" />
+        <h1>{{ $t('common.appName') }} · {{ $t('login.consoleTitle') }}</h1>
         <p>{{ $t('login.subtitle') }}</p>
       </div>
       <!-- 演示站：账号密码直接写出来并已自动填好，访客点一下「登录」就能进 -->
@@ -141,9 +149,11 @@ import { computed, onMounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
 
 import { adminPasskeyApi } from '@/api/auth';
+import hitmuxLogoUrl from '@/assets/hitmux-logo.svg?url';
 import { useGeeTestCaptcha } from '@/hooks/useGeeTestCaptcha';
 import { t } from '@/locales';
-import { useUserStore } from '@/store';
+import { normalizeInternalAdminRedirect } from '@/router/adminHistory';
+import { useSettingStore, useUserStore } from '@/store';
 import { resolveAdminHomePath } from '@/utils/route/adminHome';
 import { errorMessage as resolveErrorMessage } from '@/utils/userMessage';
 import {
@@ -154,7 +164,14 @@ import {
 } from '@/utils/webauthn';
 
 const router = useRouter();
+const settingStore = useSettingStore();
 const userStore = useUserStore();
+const themeMode = computed(() => String(settingStore.mode || 'auto'));
+
+function handleThemeModeChange(value: string | number | boolean) {
+  const mode = String(value) as 'light' | 'dark' | 'auto';
+  settingStore.updateConfig({ mode });
+}
 const formRef = ref<FormInstanceFunctions>();
 const loading = ref(false);
 const passkeyLoading = ref(false);
@@ -285,10 +302,12 @@ function backToPassword() {
 
 function goAfterLogin() {
   const fallbackHome = resolveAdminHomePath(userStore.userInfo?.permissions ?? []);
-  const redirect = router.currentRoute.value.query.redirect;
+  const rawRedirect = router.currentRoute.value.query.redirect;
+  const redirectValue = Array.isArray(rawRedirect) ? rawRedirect[0] : rawRedirect;
+  const normalizedRedirect = typeof redirectValue === 'string' ? normalizeInternalAdminRedirect(redirectValue) : '';
   // 无 redirect 或非法外链时落当前角色可访问的首页：仅持非视图权限的角色（如只有 ticket.manage）
   // 不应落到无权限的 /admin/dashboard，否则守卫会反复重定向导致页面卡死。
-  router.push(resolveSafeInternalPath(redirect, fallbackHome));
+  router.push(resolveSafeInternalPath(normalizedRedirect, fallbackHome));
 }
 
 async function handlePasskeyLogin() {
@@ -454,6 +473,20 @@ async function handleTwoFactorSubmit() {
   }
 }
 
+.login-theme-switch {
+  position: fixed;
+  top: 20px;
+  right: 24px;
+  z-index: 10;
+}
+
+.login-brand-logo {
+  width: 40px;
+  height: 40px;
+  margin: 0 auto 12px;
+  display: block;
+}
+
 .login-card {
   width: 100%;
   max-width: 420px;
@@ -593,6 +626,20 @@ async function handleTwoFactorSubmit() {
     &::after {
       display: none;
     }
+  }
+
+  .login-theme-switch {
+    position: fixed;
+    top: 20px;
+    right: 24px;
+    z-index: 10;
+  }
+
+  .login-brand-logo {
+    width: 40px;
+    height: 40px;
+    margin: 0 auto 12px;
+    display: block;
   }
 
   .login-card {

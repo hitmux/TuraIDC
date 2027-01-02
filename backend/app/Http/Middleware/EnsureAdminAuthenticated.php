@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Http\Middleware;
 
 use App\Models\AdminUser;
+use App\Services\Auth\AuthPageTurnstileGateService;
 use App\Support\ApiResponseBuilder;
 use Closure;
 use Illuminate\Http\Request;
@@ -32,6 +33,17 @@ class EnsureAdminAuthenticated
 
         if ((int) $user->status !== 1) {
             return ApiResponseBuilder::error(40300, '管理员账号已被禁用');
+        }
+
+        $disallowedAdmin = EnforceAdminIpAllowlist::denyIfDisallowedAdminUser($user, $request);
+        if ($disallowedAdmin !== null) {
+            return $disallowedAdmin;
+        }
+
+        $turnstileDenied = app(AuthPageTurnstileGateService::class)
+            ->denyIfRequired($request, AuthPageTurnstileGateService::SCOPE_ADMIN);
+        if ($turnstileDenied !== null) {
+            return $turnstileDenied;
         }
 
         return $next($request);

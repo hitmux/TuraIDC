@@ -1961,10 +1961,6 @@ onBeforeUnmount(() => {
   white-space: nowrap;
 }
 
-.site-header.is-overlay:not(.scrolled) .logo-brand-text {
-  color: #fff;
-}
-
 .logo-fallback {
   display: flex;
   align-items: center;

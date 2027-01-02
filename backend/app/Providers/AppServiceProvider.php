@@ -15,6 +15,7 @@ use App\Models\ThirdProductGroup;
 use App\Services\Auth\Contracts\TwoFactorAuthenticator;
 use App\Services\Auth\LegacyPasswordVerifier;
 use App\Services\Auth\TwoFactor\TwoFactorService;
+use App\Services\Auth\ZjmfLegacyPasswordVerifier;
 use App\Services\Automation\Heartbeat\HeartbeatTaskRegistry;
 use App\Services\Finance\AgentDiscountService;
 use App\Services\Integrations\Plugins\PluginBindingResolver;
@@ -70,6 +71,8 @@ class AppServiceProvider extends ServiceProvider
         ]);
 
         $this->app->singleton(UploadedAssetReferenceService::class);
+        $this->app->singleton(ZjmfLegacyPasswordVerifier::class);
+        $this->app->tag([ZjmfLegacyPasswordVerifier::class], 'auth.legacy_password_verifiers');
         $this->app->singleton(
             LegacyPasswordVerifier::class,
             fn (): LegacyPasswordVerifier => new LegacyPasswordVerifier($this->app->tagged('auth.legacy_password_verifiers'))

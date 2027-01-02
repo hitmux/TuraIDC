@@ -94,6 +94,13 @@
       "verifying": "验证中",
       "solved": "验证通过",
       "failed": "验证失败"
+    },
+    "turnstileAuthGate": {
+      "title": "请完成人机验证以继续访问控制台",
+      "description": "为保护您的账户与云资源安全，访问登录态控制台界面前需通过一次人机验证。",
+      "loadingText": "正在加载 Cloudflare Turnstile...",
+      "retry": "重新验证",
+      "logout": "退出登录"
     }
   },
   "layout": {
@@ -1526,7 +1533,9 @@
       "socialBindingHint": "完成注册后将自动绑定刚才授权的第三方账号。",
       "cancelSocialBinding": "改用普通注册",
       "agreeSep": "、",
-      "refundPolicyName": "退款协议"
+      "refundPolicyName": "退款协议",
+      "emailTypoHint": "邮箱疑似拼写有误，是否改为",
+      "captchaRetry": "人机验证加载失败，点击重试"
     },
     "forgotPassword": {
       "captchaRequired": "请先完成人机验证",

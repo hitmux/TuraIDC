@@ -98,7 +98,14 @@
       "solved": "验证通过",
       "failed": "验证失败"
     },
-    "thumbnailAlt": "布局缩略图"
+    "thumbnailAlt": "布局缩略图",
+    "turnstileAuthGate": {
+      "title": "请完成人机验证以继续访问管理后台",
+      "description": "为保护后台管理与财务数据安全，访问需登录的管理界面前需通过一次人机验证。",
+      "loadingText": "正在加载 Cloudflare Turnstile...",
+      "retry": "重新验证",
+      "logout": "退出登录"
+    }
   },
   "adminViewMode": {
     "title": "默认展示方式",

@@ -22,7 +22,7 @@ class SeparatedDeploymentRoutesTest extends TestCase
     {
         $this->get('/')
             ->assertOk()
-            ->assertJsonPath('message', '图拉云 API');
+            ->assertJsonPath('message', config('app.name', 'API').' API');
 
         $this->get('/products')->assertNotFound();
         $this->get('/client/dashboard')->assertNotFound();

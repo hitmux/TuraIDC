@@ -18,6 +18,10 @@ interface GeeTestConfig {
   script_version?: string;
   /** Cap 等自托管验证码的前端初始化端点（{server}/{siteId}/） */
   api_endpoint?: string;
+  /** 注册页是否启用交互式 Turnstile */
+  register_interactive?: boolean;
+  /** 注册专用交互式 Site Key（未配置时复用主 captcha_id） */
+  register_site_key?: string;
   /** 各场景开关：场景标识 => 是否需要人机验证 */
   scenes?: Record<string, boolean>;
 }
@@ -353,6 +357,8 @@ export function useGeeTestCaptcha(options: Record<string, unknown> = {}) {
   const ready = ref(false);
   const enabled = ref(false);
   const initialized = ref(false);
+  const initError = ref('');
+  const registerInteractive = ref(false);
   // popup：插件自行弹窗（极验）；inline：需页面在提交按钮上方提供容器（Turnstile）
   const renderMode = ref<'popup' | 'inline'>('popup');
 
@@ -445,6 +451,7 @@ export function useGeeTestCaptcha(options: Record<string, unknown> = {}) {
     lastConfig = config;
     enabled.value = Boolean(config.enabled && config.captcha_id) && sceneRequired(config);
     renderMode.value = config.render_mode === 'inline' ? 'inline' : 'popup';
+    registerInteractive.value = Boolean(config.register_interactive);
     initialized.value = true;
 
     return config;
@@ -542,6 +549,7 @@ export function useGeeTestCaptcha(options: Record<string, unknown> = {}) {
             captchaObj = instance;
             const markReady = () => {
               initSettled = true;
+              initError.value = '';
               ready.value = true;
               resolve(instance);
             };
@@ -560,6 +568,7 @@ export function useGeeTestCaptcha(options: Record<string, unknown> = {}) {
                 // 尚未就绪就报错（典型是 SDK 加载超时）：让初始化本身失败，
                 // 并丢弃缓存的实例与 promise，下次提交可以重新尝试加载。
                 initSettled = true;
+                initError.value = normalized.message;
                 captchaObj = null;
                 initPromise = null;
                 ready.value = false;
@@ -631,9 +640,10 @@ export function useGeeTestCaptcha(options: Record<string, unknown> = {}) {
       return result;
     }
 
-    // inline 形态：组件已渲染在表单容器内，用户直接点组件完成挑战。
-    // 未完成验证时只提示，不弹窗、不挂起 loading，避免提交按钮无限转圈。
+    // inline 形态：组件渲染在表单容器内，若尚未挂载则主动触发一次 showCaptcha，
+    // 未完成验证时提示用户完成交互，避免提交按钮无限转圈。
     if (renderMode.value === 'inline') {
+      instance.showCaptcha?.();
       if (typeof options.onPrompt === 'function') {
         options.onPrompt();
       }
@@ -716,8 +726,13 @@ export function useGeeTestCaptcha(options: Record<string, unknown> = {}) {
     }
 
     try {
-      await initCaptcha();
-    } catch {
+      initError.value = '';
+      const instance = await initCaptcha();
+      if (renderMode.value === 'inline' && instance && typeof instance.showCaptcha === 'function') {
+        instance.showCaptcha();
+      }
+    } catch (error) {
+      initError.value = error instanceof Error ? error.message : '人机验证组件加载失败';
       // 加载失败不打扰用户，点击提交时仍会走 verify() 的完整错误提示
     }
   };
@@ -739,8 +754,10 @@ export function useGeeTestCaptcha(options: Record<string, unknown> = {}) {
   return {
     enabled,
     initialized,
+    initError,
     loading,
     ready,
+    registerInteractive,
     renderMode,
     verify,
     runWithCaptcha,

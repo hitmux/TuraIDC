@@ -98,7 +98,14 @@
       "failed": "Verification failed",
       "clickToVerify": "Click to verify"
     },
-    "thumbnailAlt": "Layout thumbnail"
+    "thumbnailAlt": "Layout thumbnail",
+    "turnstileAuthGate": {
+      "title": "Complete human verification to continue to the admin console",
+      "description": "To protect admin management and financial data, complete a one-time human verification before accessing authenticated pages.",
+      "loadingText": "Loading Cloudflare Turnstile...",
+      "retry": "Verify again",
+      "logout": "Sign out"
+    }
   },
   "adminViewMode": {
     "title": "Default view",

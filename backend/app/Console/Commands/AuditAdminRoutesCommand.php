@@ -85,6 +85,8 @@ class AuditAdminRoutesCommand extends Command
      *   没有可枚举的权限码可挂（与 auth/profile、auth/password 同理）
      * - api/v2/admin/auth/passkey*：管理员自助管理自己的 Passkey，以及免鉴权的
      *   Passkey 无密码登录两步（challenge_token 一次性），同上无权限码可挂
+     * - GET api/v2/admin/auth/turnstile-gate / POST api/v2/admin/auth/turnstile-verify：
+     *   管理员本人登录后的 Turnstile 人机校验门禁查询与验证端点，所有已登录管理员均需访问
      *
      * @var array<int, string>
      */
@@ -95,6 +97,8 @@ class AuditAdminRoutesCommand extends Command
         'POST api/v2/admin/auth/browser-session',
         'POST api/v2/admin/auth/logout',
         'GET api/v2/admin/auth/info',
+        'GET api/v2/admin/auth/turnstile-gate',
+        'POST api/v2/admin/auth/turnstile-verify',
         'PUT api/v2/admin/auth/profile',
         'PUT api/v2/admin/auth/password',
         'GET api/v2/admin/auth/2fa/status',

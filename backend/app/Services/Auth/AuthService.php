@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Services\Auth;
 
 use App\Exceptions\BusinessException;
+use App\Http\Middleware\EnforceAdminIpAllowlist;
 use App\Jobs\SendClientLoginEmailAlertJob;
 use App\Jobs\SendClientLoginFailureEmailAlertJob;
 use App\Models\AdminUser;
@@ -194,8 +195,7 @@ class AuthService
             }
 
             $rehashAfterLock = false;
-            if (! $this->isBcryptHash((string) ($lockedUser->password ?? ''))
-                || ! $this->verifyPassword($password, (string) ($lockedUser->password ?? ''), $rehashAfterLock)) {
+            if (! $this->verifyPassword($password, (string) ($lockedUser->password ?? ''), $rehashAfterLock)) {
                 throw new BusinessException('账号或密码错误', 40100, 422);
             }
 
@@ -1397,6 +1397,10 @@ class AuthService
             throw new BusinessException('账号已被禁用', 40300, 403);
         }
 
+        if (! EnforceAdminIpAllowlist::isAllowedAdminUsername((string) $admin->username)) {
+            throw new BusinessException('当前管理员账号无权登录管理后台', 40300, 403);
+        }
+
         // 与 resetPassword / updateOwnPassword 保持同一行锁序列：持锁后复验密码与启用态再签发令牌，
         // 避免并发改密/停用吊销令牌后，登录事务仍落出旧凭据的新会话。
         try {
@@ -1414,6 +1418,10 @@ class AuthService
 
                 if ((int) $lockedAdmin->status !== 1) {
                     throw new BusinessException('账号已被禁用', 40300, 403);
+                }
+
+                if (! EnforceAdminIpAllowlist::isAllowedAdminUsername((string) $lockedAdmin->username)) {
+                    throw new BusinessException('当前管理员账号无权登录管理后台', 40300, 403);
                 }
 
                 // 两步验证：密码已通过，但管理端是权限最高的入口，正式 token 必须等第二因素。
@@ -1481,6 +1489,10 @@ class AuthService
 
             if ((int) $lockedAdmin->status !== 1) {
                 throw new BusinessException('账号已被禁用', 40300, 403);
+            }
+
+            if (! EnforceAdminIpAllowlist::isAllowedAdminUsername((string) $lockedAdmin->username)) {
+                throw new BusinessException('当前管理员账号无权登录管理后台', 40300, 403);
             }
 
             $lockedAdmin->update([
@@ -1598,6 +1610,12 @@ class AuthService
 
                     if ((int) $lockedAdmin->status !== 1) {
                         throw new BusinessException('账号已被禁用', 40300, 403);
+                    }
+
+                    if (! EnforceAdminIpAllowlist::isAllowedAdminUsername((string) $lockedAdmin->username)) {
+                        $this->loginChallengeService->forget($challengeToken);
+
+                        throw new BusinessException('当前管理员账号无权登录管理后台', 40300, 403);
                     }
 
                     if ($issuedPasswordDigest !== ''
@@ -1978,17 +1996,41 @@ class AuthService
 
     private function verifyPassword(#[\SensitiveParameter] string $plaintext, #[\SensitiveParameter] string $stored, bool &$needsPasswordRehash = false): bool
     {
-        // 非 bcrypt 格式（旧站迁移密码等）一律视为无效，绝不交给 Hash::check，避免 500。
-        if (! $this->isBcryptHash($stored)) {
+        $isBcrypt = $this->isBcryptHash($stored);
+
+        // 非 bcrypt 存量哈希仅在显式配置 ZJMF_LEGACY_PASSWORD_AUTHCODE 时放行旧密码验证器链，
+        // 避免留空关闭迁移窗口后仍落入插件侧无盐 MD5 验证器。
+        if (! $isBcrypt && (string) config('security_access.legacy_password.zjmf_authcode', '') === '') {
+            Hash::check($plaintext, self::PASSWORD_TIMING_GUARD_HASH);
+
             return false;
         }
 
         $legacyMatched = $this->legacyPasswordVerifier->verify($plaintext, $stored, $needsPasswordRehash);
         if ($legacyMatched !== null) {
+            if (! $legacyMatched) {
+                // 旧哈希验密失败时补齐一次 bcrypt 耗时保护，避免时序侧信道。
+                Hash::check($plaintext, self::PASSWORD_TIMING_GUARD_HASH);
+            }
+
             return $legacyMatched;
         }
 
-        return Hash::check($plaintext, $stored);
+        if ($isBcrypt) {
+            if (! Hash::check($plaintext, $stored)) {
+                return false;
+            }
+            if (Hash::needsRehash($stored)) {
+                $needsPasswordRehash = true;
+            }
+
+            return true;
+        }
+
+        // 未命中任何旧哈希验证器或非 bcrypt 哈希时执行一次 bcrypt 耗时保护，避免时序侧信道。
+        Hash::check($plaintext, self::PASSWORD_TIMING_GUARD_HASH);
+
+        return false;
     }
 
     /**

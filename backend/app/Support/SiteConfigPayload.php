@@ -15,7 +15,7 @@ class SiteConfigPayload
 {
     public const SETTING_GROUP_BASIC = 'basic';
 
-    public const DEFAULT_SITE_NAME = '图拉云';
+    public const DEFAULT_SITE_NAME = 'Hitmux Cloud';
 
     // 默认品牌资源必须指向 public/branding 下实际存在的文件（www 与 console 均有副本）；
     // 历史默认值 logo.png / logo.svg 属于旧品牌或不存在，会导致回退到旧 Logo 或 404。

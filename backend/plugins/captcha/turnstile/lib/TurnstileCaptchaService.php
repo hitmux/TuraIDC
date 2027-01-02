@@ -196,6 +196,8 @@ class TurnstileCaptchaService
                 // captcha_id 是本项目下发前端的统一字段名，对 Turnstile 即 site_key
                 'captcha_id' => $this->siteKey($config),
                 'site_key' => $this->siteKey($config),
+                'register_interactive' => $this->registerInteractiveEnabled($config),
+                'register_site_key' => $this->effectiveRegisterSiteKey($config),
                 // Turnstile 官方只提供内联 widget，套进弹窗会显得突兀；
                 // 采用 inline：点击提交时就地在按钮上方加载组件，完成后继续提交。
                 // 极验一类自带浮层交互的插件不声明此字段，走默认的 popup。
@@ -234,14 +236,23 @@ class TurnstileCaptchaService
         }
 
         $clientIp = $this->stringFrom($payload, ['_client_ip', 'client_ip', 'ip']);
+        $scene = $this->stringFrom($payload, ['_scene']);
+        $purpose = $this->stringFrom($payload, ['_purpose']);
+        $useRegisterWidget = $this->shouldUseRegisterWidget($config, $scene, $purpose);
+        $verifySiteKey = $useRegisterWidget ? $this->effectiveRegisterSiteKey($config) : $this->siteKey($config);
+        $verifySecretKey = $useRegisterWidget ? $this->effectiveRegisterSecretKey($config) : $this->secretKey($config);
 
-        $replayKey = $this->replayCacheKey($config, $token);
+        if ($verifySiteKey === '' || $verifySecretKey === '') {
+            return $this->failure($action, 'Turnstile 插件配置不完整');
+        }
+
+        $replayKey = $this->replayCacheKey($verifySiteKey, $token);
         if (Cache::has($replayKey)) {
             return $this->failure($action, '行为验证已使用，请重新验证', ['verified' => false]);
         }
 
         $requestPayload = [
-            'secret' => $this->secretKey($config),
+            'secret' => $verifySecretKey,
             'response' => $token,
             // idempotency_key 让网络抖动下的重试不会把 token 二次消耗掉（官方推荐做法）。
             // 对同一个 token 必须是同一个 key，故由 token 派生而非随机生成。
@@ -288,6 +299,20 @@ class TurnstileCaptchaService
                 return $this->failure($action, $this->messageForErrorCodes($errorCodes), [
                     'verified' => false,
                     'error_codes' => $errorCodes,
+                ]);
+            }
+
+            $expectedAction = $this->stringFrom($payload, ['_expected_action']);
+            $returnedAction = trim((string) ($data['action'] ?? ''));
+            if ($expectedAction !== '' && $returnedAction !== $expectedAction) {
+                Log::info('[captcha:turnstile] siteverify action mismatch', [
+                    'expected_action' => $expectedAction,
+                    'returned_action' => $returnedAction,
+                ]);
+
+                return $this->failure($action, '行为验证场景不匹配，请重新验证', [
+                    'verified' => false,
+                    'error_codes' => ['action-mismatch'],
                 ]);
             }
 
@@ -372,6 +397,8 @@ class TurnstileCaptchaService
         $replacements = [
             '__TURA_SDK_URL__' => json_encode(self::SDK_URL, JSON_UNESCAPED_SLASHES),
             '__TURA_SITE_KEY__' => json_encode($this->siteKey($config), JSON_UNESCAPED_SLASHES),
+            '__TURA_REGISTER_SITE_KEY__' => json_encode($this->effectiveRegisterSiteKey($config), JSON_UNESCAPED_SLASHES),
+            '__TURA_REGISTER_INTERACTIVE__' => $this->registerInteractiveEnabled($config) ? 'true' : 'false',
             '__TURA_THEME__' => json_encode($this->widgetTheme($config), JSON_UNESCAPED_SLASHES),
             '__TURA_SIZE__' => json_encode($this->widgetSize($config), JSON_UNESCAPED_SLASHES),
             '__TURA_LANGUAGE__' => json_encode($this->widgetLanguage($config), JSON_UNESCAPED_SLASHES),
@@ -390,6 +417,8 @@ class TurnstileCaptchaService
 
     var SDK_URL = __TURA_SDK_URL__;
     var SITE_KEY = __TURA_SITE_KEY__;
+    var REGISTER_SITE_KEY = __TURA_REGISTER_SITE_KEY__;
+    var REGISTER_INTERACTIVE = __TURA_REGISTER_INTERACTIVE__;
     var THEME = __TURA_THEME__;
     var SIZE = __TURA_SIZE__;
     var LANGUAGE = __TURA_LANGUAGE__;
@@ -428,10 +457,18 @@ class TurnstileCaptchaService
 
         sdkPromise = new Promise(function (resolve, reject) {
             var settled = false;
+            var scriptEl = null;
+
+            function cleanupFailedScript() {
+                if (scriptEl && scriptEl.parentNode) {
+                    scriptEl.parentNode.removeChild(scriptEl);
+                }
+                sdkPromise = null;
+            }
 
             var timer = setTimeout(function () {
                 finish(function () {
-                    sdkPromise = null;
+                    cleanupFailedScript();
                     reject(new Error(TIMEOUT_MESSAGE));
                 });
             }, SDK_TIMEOUT_MS);
@@ -451,7 +488,7 @@ class TurnstileCaptchaService
                     if (global.turnstile) {
                         resolve(global.turnstile);
                     } else {
-                        sdkPromise = null;
+                        cleanupFailedScript();
                         reject(new Error('人机验证组件未正确加载，请联系管理员'));
                     }
                 });
@@ -459,13 +496,14 @@ class TurnstileCaptchaService
 
             function fail() {
                 finish(function () {
-                    sdkPromise = null;
+                    cleanupFailedScript();
                     reject(new Error('人机验证服务无法加载，请联系管理员'));
                 });
             }
 
             var existing = document.querySelector('script[data-turnstile-sdk="v0"]');
             if (existing) {
+                scriptEl = existing;
                 existing.addEventListener('load', succeed, { once: true });
                 existing.addEventListener('error', fail, { once: true });
 
@@ -473,6 +511,7 @@ class TurnstileCaptchaService
             }
 
             var script = document.createElement('script');
+            scriptEl = script;
             script.src = SDK_URL;
             script.async = true;
             script.defer = true;
@@ -564,18 +603,33 @@ class TurnstileCaptchaService
         var sdkReady = false;
         var turnstileApi = null;
 
-        // 前端可能沿用 GeeTest 的 captchaId 字段传入站点密钥，优先使用它，其次用服务端注入值
-        var siteKey = String(options.captchaId || options.sitekey || SITE_KEY || '');
+        // 注册场景或显式指定交互式时，使用可见交互式呈现（appearance: always）并优先使用注册专用 Widget Key
+        var isRegisterInteractive = Boolean(
+            REGISTER_INTERACTIVE && (options.interactive === true || options.scene === 'client_register')
+        );
+        var effectiveAppearance = typeof options.appearance === 'string' && options.appearance
+            ? options.appearance
+            : (isRegisterInteractive ? 'always' : APPEARANCE);
+        var effectiveAction = typeof options.action === 'string' && options.action
+            ? options.action
+            : (isRegisterInteractive ? 'client_register' : '');
+
+        // 前端可能沿用 GeeTest 的 captchaId 字段传入站点密钥，优先使用注册专用密钥（如已配置）或传入值
+        var siteKey = String(
+            (isRegisterInteractive && REGISTER_SITE_KEY)
+                ? REGISTER_SITE_KEY
+                : (options.captchaId || options.sitekey || SITE_KEY || '')
+        );
 
         function renderWidget(container) {
-            widgetId = turnstileApi.render(container, {
+            var renderOptions = {
                 sitekey: siteKey,
                 theme: THEME,
                 size: SIZE,
                 // 语言固定取插件配置：调用方传来的是极验的语言码（如 zho），Turnstile 不认
                 language: LANGUAGE,
-                // interaction-only 下静默通过时不渲染任何可见内容，即「无感」
-                appearance: APPEARANCE,
+                // 注册交互式模式下强制 always 始终展示组件；常规场景跟随插件配置
+                appearance: effectiveAppearance,
                 callback: function (token) {
                     lastToken = String(token || '');
                     closeOverlay();
@@ -604,7 +658,13 @@ class TurnstileCaptchaService
 
                     return true;
                 }
-            });
+            };
+
+            if (effectiveAction) {
+                renderOptions.action = effectiveAction;
+            }
+
+            widgetId = turnstileApi.render(container, renderOptions);
         }
 
         function removeWidget() {
@@ -717,7 +777,8 @@ class TurnstileCaptchaService
                 return {
                     token: lastToken,
                     response: lastToken,
-                    provider: 'turnstile'
+                    provider: 'turnstile',
+                    widget_scope: isRegisterInteractive ? 'register' : 'default'
                 };
             },
             reset: function () {
@@ -760,8 +821,8 @@ class TurnstileCaptchaService
             return instance;
         }
 
-        // 只加载 SDK，不渲染任何组件：一律等 showCaptcha 被调用（即用户点击提交）
-        // 才就地渲染，页面上不会预先出现验证组件。
+        // 内联模式提供容器后在 SDK 就绪时立即渲染，让用户在点击提交前即可完成交互式验证；
+        // 浮层模式继续等 showCaptcha 触发才弹出。
         loadSdk()
             .then(function (turnstile) {
                 if (destroyed) {
@@ -770,6 +831,10 @@ class TurnstileCaptchaService
 
                 turnstileApi = turnstile;
                 sdkReady = true;
+
+                if (inlineContainer && options.autoRender !== false && widgetId === null) {
+                    renderWidget(inlineContainer);
+                }
 
                 emit(readyCallbacks);
             })
@@ -801,12 +866,9 @@ JS;
         );
     }
 
-    /**
-     * @param  array<string, mixed>  $config
-     */
-    private function replayCacheKey(array $config, string $token): string
+    private function replayCacheKey(string $siteKey, string $token): string
     {
-        return 'captcha:turnstile:used:'.hash('sha256', $this->siteKey($config).'|'.$token);
+        return 'captcha:turnstile:used:'.hash('sha256', $siteKey.'|'.$token);
     }
 
     /**
@@ -883,11 +945,78 @@ JS;
     {
         return substr(hash('sha256', implode('|', [
             $this->siteKey($config),
+            $this->effectiveRegisterSiteKey($config),
+            $this->registerInteractiveEnabled($config) ? '1' : '0',
             $this->widgetTheme($config),
             $this->widgetSize($config),
             $this->widgetLanguage($config),
             $this->widgetAppearance($config),
         ])), 0, 16);
+    }
+
+    /**
+     * @param  array<string, mixed>  $config
+     */
+    private function registerInteractiveEnabled(array $config): bool
+    {
+        if (! array_key_exists('register_interactive_enabled', $config)) {
+            return true;
+        }
+
+        $parsed = filter_var($config['register_interactive_enabled'], FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE);
+
+        return $parsed ?? true;
+    }
+
+    /**
+     * @param  array<string, mixed>  $config
+     */
+    private function hasDedicatedRegisterPair(array $config): bool
+    {
+        return trim((string) ($config['register_site_key'] ?? '')) !== ''
+            && trim((string) ($config['register_secret_key'] ?? '')) !== '';
+    }
+
+    /**
+     * @param  array<string, mixed>  $config
+     */
+    private function effectiveRegisterSiteKey(array $config): string
+    {
+        if (! $this->registerInteractiveEnabled($config) || ! $this->hasDedicatedRegisterPair($config)) {
+            return $this->siteKey($config);
+        }
+
+        return trim((string) ($config['register_site_key'] ?? ''));
+    }
+
+    /**
+     * @param  array<string, mixed>  $config
+     */
+    private function effectiveRegisterSecretKey(array $config): string
+    {
+        if (! $this->registerInteractiveEnabled($config) || ! $this->hasDedicatedRegisterPair($config)) {
+            return $this->secretKey($config);
+        }
+
+        return trim((string) ($config['register_secret_key'] ?? ''));
+    }
+
+    /**
+     * 判断本次 verify 是否应使用注册专用交互式 Widget 密钥（仅依据服务端注入的 _scene / _purpose，不信任客户端参数）。
+     *
+     * @param  array<string, mixed>  $config
+     */
+    private function shouldUseRegisterWidget(array $config, string $scene, string $purpose): bool
+    {
+        if (! $this->registerInteractiveEnabled($config) || ! $this->hasDedicatedRegisterPair($config)) {
+            return false;
+        }
+
+        if ($scene === 'client_register') {
+            return true;
+        }
+
+        return $purpose === 'register' && in_array($scene, ['email_code', 'phone_code'], true);
     }
 
     /**

@@ -8,9 +8,11 @@ use App\Http\Controllers\Controller;
 use App\Http\Requests\Admin\V2\Auth\LoginRequest;
 use App\Http\Requests\Admin\V2\Auth\UpdatePasswordRequest;
 use App\Http\Requests\Admin\V2\Auth\UpdateProfileRequest;
+use App\Http\Requests\Auth\V2\VerifyTurnstileGateRequest;
 use App\Http\Resources\Admin\V2\AdminAuthProfileResource;
 use App\Http\Resources\Admin\V2\AdminAuthSessionResource;
 use App\Services\Admin\Rbac\AdminStaffService;
+use App\Services\Auth\AuthPageTurnstileGateService;
 use App\Services\Auth\AuthService;
 use App\Services\Auth\CaptchaPolicyService;
 use App\Services\Auth\GeeTestService;
@@ -25,6 +27,7 @@ class AuthController extends Controller
         private readonly AdminStaffService $adminStaffService,
         private readonly GeeTestService $captchaService,
         private readonly CaptchaPolicyService $captchaPolicyService,
+        private readonly AuthPageTurnstileGateService $turnstileGateService,
     ) {}
 
     public function login(LoginRequest $request)
@@ -32,6 +35,7 @@ class AuthController extends Controller
         // 管理员登录此前完全没有人机验证，只有路由上的 throttle:5,1 与 AuthService 内部
         // 按用户名计数的失败锁定（5 次 / 30 分钟）。管理员是权限最高的账号，这里补上验证。
         // 开关位于验证码插件配置的「管理员登录」项，关闭后仍保留上述两层限制。
+        $captchaActive = $this->captchaPolicyService->requiresCaptcha(CaptchaPolicyService::SCENE_ADMIN_LOGIN);
         if ($response = $this->ensureCaptchaVerified($request)) {
             return $response;
         }
@@ -48,6 +52,17 @@ class AuthController extends Controller
         // 直接套上去会丢字段并让前端把一个空 token 当登录成功。
         if (($result['requires_2fa'] ?? false) === true) {
             return $this->success($result, '需要两步验证');
+        }
+
+        if ($captchaActive
+            && $this->captchaService->getProvider() === 'turnstile'
+            && is_string($result['token'] ?? null)
+            && is_numeric($result['admin']['id'] ?? null)) {
+            $this->turnstileGateService->markVerifiedForPlainToken(
+                AuthPageTurnstileGateService::SCOPE_ADMIN,
+                (int) $result['admin']['id'],
+                (string) $result['token']
+            );
         }
 
         // features：由插件提供、但页面托管在核心的可选功能是否可用。
@@ -70,7 +85,11 @@ class AuthController extends Controller
             return null;
         }
 
-        $verification = $this->captchaService->verify($request->input('captcha'), (string) $request->ip());
+        $verification = $this->captchaService->verify(
+            $request->input('captcha'),
+            (string) $request->ip(),
+            CaptchaPolicyService::SCENE_ADMIN_LOGIN
+        );
 
         if (! ($verification['ok'] ?? false)) {
             return $this->error(
@@ -91,7 +110,26 @@ class AuthController extends Controller
         return $this->success([
             'admin' => AdminAuthProfileResource::make($admin)->resolve(),
             'features' => OptionalFeature::map(),
+            'turnstile_gate' => $this->turnstileGateService->statusFor($request, AuthPageTurnstileGateService::SCOPE_ADMIN),
         ]);
+    }
+
+    public function turnstileGateStatus(Request $request)
+    {
+        return $this->success(
+            $this->turnstileGateService->statusFor($request, AuthPageTurnstileGateService::SCOPE_ADMIN)
+        );
+    }
+
+    public function verifyTurnstileGate(VerifyTurnstileGateRequest $request)
+    {
+        $status = $this->turnstileGateService->verifyToken(
+            $request,
+            AuthPageTurnstileGateService::SCOPE_ADMIN,
+            (string) $request->validated('token')
+        );
+
+        return $this->success($status, '人机验证已通过');
     }
 
     public function updateProfile(UpdateProfileRequest $request)
@@ -127,6 +165,7 @@ class AuthController extends Controller
 
     public function logout(Request $request)
     {
+        $this->turnstileGateService->clearForRequest($request, AuthPageTurnstileGateService::SCOPE_ADMIN);
         $request->user()->currentAccessToken()->delete();
 
         return $this->success(null, '已退出登录');
