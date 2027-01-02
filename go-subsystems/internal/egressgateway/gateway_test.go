@@ -1,6 +1,7 @@
 package egressgateway
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/base64"
@@ -1049,5 +1050,348 @@ func TestEgressGateway_NonUTF8LosslessBase64AndBatchTimeout(t *testing.T) {
 	}
 	if len(batchRes.Results) != 1 || batchRes.Results[0].Error == "" {
 		t.Fatalf("expected timeout error from server batch deadline, got %+v", batchRes.Results)
+	}
+}
+
+type trackingBody struct {
+	reads atomic.Int32
+}
+
+func (tb *trackingBody) Read(p []byte) (int, error) {
+	tb.reads.Add(1)
+	return 0, io.EOF
+}
+
+func (tb *trackingBody) Close() error { return nil }
+
+type roundTripperFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripperFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+type syncLogBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncLogBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncLogBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func TestConfig_LoopbackHostHardConstraint(t *testing.T) {
+	t.Parallel()
+
+	// Non-loopback bind hosts must be rejected by default.
+	for _, host := range []string{"0.0.0.0", "::", "10.0.0.5", "192.168.1.10", "gateway.example.com"} {
+		_, err := LoadConfig(nil, func(key string) (string, bool) {
+			switch key {
+			case "EGRESS_GATEWAY_INTERNAL_SECRET":
+				return testGatewaySecret, true
+			case "EGRESS_GATEWAY_HOST":
+				return host, true
+			default:
+				return "", false
+			}
+		})
+		if !errors.Is(err, ErrInvalidConfig) {
+			t.Fatalf("LoadConfig(host=%q) = %v, want ErrInvalidConfig", host, err)
+		}
+	}
+
+	// Loopback bind hosts succeed by default.
+	for _, host := range []string{"127.0.0.1", "::1", "localhost"} {
+		if _, err := LoadConfig(nil, func(key string) (string, bool) {
+			switch key {
+			case "EGRESS_GATEWAY_INTERNAL_SECRET":
+				return testGatewaySecret, true
+			case "EGRESS_GATEWAY_HOST":
+				return host, true
+			default:
+				return "", false
+			}
+		}); err != nil {
+			t.Fatalf("LoadConfig(loopback host=%q) unexpected error: %v", host, err)
+		}
+	}
+
+	// Explicit opt-in allows non-loopback host for controlled deployments.
+	cfg, err := LoadConfig(nil, func(key string) (string, bool) {
+		switch key {
+		case "EGRESS_GATEWAY_INTERNAL_SECRET":
+			return testGatewaySecret, true
+		case "EGRESS_GATEWAY_HOST":
+			return "0.0.0.0", true
+		case "EGRESS_GATEWAY_ALLOW_NON_LOOPBACK":
+			return "true", true
+		default:
+			return "", false
+		}
+	})
+	if err != nil {
+		t.Fatalf("LoadConfig with EGRESS_GATEWAY_ALLOW_NON_LOOPBACK=true failed: %v", err)
+	}
+	if !cfg.AllowNonLoopback || cfg.Host != "0.0.0.0" {
+		t.Fatalf("unexpected config: %+v", cfg)
+	}
+}
+
+func TestGateway_PrecheckRejectsStreamingUnsignedBodyWithConnectionClose(t *testing.T) {
+	t.Parallel()
+
+	cfg := DefaultConfig()
+	cfg.InternalSecret = testGatewaySecret
+	srv, err := NewServer(cfg, newTestLogger())
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer srv.Close()
+
+	// 1. Direct handler check: unsigned request returns 401 + Connection: close with zero body reads.
+	body := &trackingBody{}
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8110"+EndpointFetch, body)
+	req.RemoteAddr = "127.0.0.1:54321"
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401", rec.Code)
+	}
+	if got := strings.ToLower(rec.Header().Get("Connection")); got != "close" {
+		t.Fatalf("Connection header = %q, want close", got)
+	}
+	if reads := body.reads.Load(); reads != 0 {
+		t.Fatalf("request body was read %d times on failed precheck, want 0", reads)
+	}
+
+	// 2. Non-loopback RemoteAddr is rejected with 403 + Connection: close and zero body reads by default.
+	bodyRemote := &trackingBody{}
+	reqRemote := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8110"+EndpointFetch, bodyRemote)
+	reqRemote.RemoteAddr = "203.0.113.10:54321"
+	recRemote := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recRemote, reqRemote)
+
+	if recRemote.Code != http.StatusForbidden {
+		t.Fatalf("non-loopback status = %d, want 403", recRemote.Code)
+	}
+	if got := strings.ToLower(recRemote.Header().Get("Connection")); got != "close" {
+		t.Fatalf("non-loopback Connection header = %q, want close", got)
+	}
+	if reads := bodyRemote.reads.Load(); reads != 0 {
+		t.Fatalf("non-loopback body was read %d times, want 0", reads)
+	}
+
+	// 3. Live HTTP/1.1 streaming chunked unsigned request: server immediately returns 401 + Connection: close
+	// and closes TCP without hanging to drain the unfinished streaming body.
+	gw := httptest.NewServer(srv.Handler())
+	defer gw.Close()
+
+	addr := strings.TrimPrefix(gw.URL, "http://")
+	conn, err := net.DialTimeout("tcp", addr, 2*time.Second)
+	if err != nil {
+		t.Fatalf("DialTimeout: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+	_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+
+	rawReq := "POST " + EndpointFetch + " HTTP/1.1\r\n" +
+		"Host: " + addr + "\r\n" +
+		"Transfer-Encoding: chunked\r\n" +
+		"Content-Type: application/json\r\n" +
+		"\r\n" +
+		"10\r\n" + "0123456789abcdef\r\n" // intentionally never send terminating 0\r\n\r\n chunk
+	if _, err := conn.Write([]byte(rawReq)); err != nil {
+		t.Fatalf("write streaming request: %v", err)
+	}
+
+	br := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(br, nil)
+	if err != nil {
+		t.Fatalf("ReadResponse failed (server may have blocked draining streaming body): %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	_, _ = io.ReadAll(resp.Body)
+
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("streaming unsigned status = %d, want 401", resp.StatusCode)
+	}
+	// Go's http.ReadResponse consumes HTTP/1.1 "Connection: close" into resp.Close = true.
+	if !resp.Close {
+		t.Fatalf("expected Connection: close (resp.Close=true) on streaming 401 response")
+	}
+	// Verify server closed the TCP connection immediately rather than keeping it alive to drain the body.
+	var probe [1]byte
+	if n, eofErr := br.Read(probe[:]); n != 0 || !errors.Is(eofErr, io.EOF) {
+		t.Fatalf("expected immediate EOF after Connection: close response, got n=%d err=%v", n, eofErr)
+	}
+}
+
+func TestGateway_MaxResponseHeaderBytesAndHeaderBudgetAccounting(t *testing.T) {
+	t.Parallel()
+
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/huge-headers":
+			// > 64 KiB total response headers to trigger Transport.MaxResponseHeaderBytes.
+			val := strings.Repeat("H", 1024)
+			for i := 0; i < 80; i++ {
+				w.Header().Set(fmt.Sprintf("X-Huge-%02d", i), val)
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("ok"))
+		case "/medium-headers":
+			// ~20 KiB response headers (below 64 KiB transport cap, above batch budget 8 KiB).
+			val := strings.Repeat("M", 1024)
+			for i := 0; i < 20; i++ {
+				w.Header().Set(fmt.Sprintf("X-Med-%02d", i), val)
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("tiny"))
+		default:
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("ok"))
+		}
+	}))
+	defer upstream.Close()
+
+	cfg := DefaultConfig()
+	cfg.InternalSecret = testGatewaySecret
+	cfg.AllowPrivate = true
+	cfg.SSLVerify = false
+
+	srv, err := NewServer(cfg, newTestLogger())
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer srv.Close()
+
+	gw := httptest.NewServer(srv.Handler())
+	defer gw.Close()
+	signer, _ := internalauth.NewSigner(testGatewaySecret)
+
+	// 1. >64 KiB upstream response headers rejected by Transport.MaxResponseHeaderBytes.
+	_, rawHuge := signedPost(t, signer, gw.URL, EndpointFetch, FetchRequest{
+		Method: http.MethodGet,
+		URL:    upstream.URL + "/huge-headers",
+	})
+	var hugeRes FetchResponse
+	if err := json.Unmarshal(rawHuge, &hugeRes); err != nil {
+		t.Fatalf("unmarshal hugeRes: %v", err)
+	}
+	if hugeRes.Error == "" {
+		t.Fatalf("expected >64 KiB response headers to be rejected, got success: %+v", hugeRes)
+	}
+
+	// 2. Batch response header bytes charged against batchResponseBudget without deep-cloning on overflow.
+	srv.maxBatchResponseBytes = 8 * 1024
+	_, rawBatch := signedPost(t, signer, gw.URL, EndpointBatchFetch, BatchFetchRequest{
+		Requests: []FetchRequest{
+			{Method: http.MethodGet, URL: upstream.URL + "/medium-headers"},
+		},
+	})
+	var batchRes BatchFetchResponse
+	if err := json.Unmarshal(rawBatch, &batchRes); err != nil {
+		t.Fatalf("unmarshal batchRes: %v", err)
+	}
+	if len(batchRes.Results) != 1 {
+		t.Fatalf("len(Results) = %d, want 1", len(batchRes.Results))
+	}
+	res := batchRes.Results[0]
+	if !strings.Contains(res.Error, "memory budget") {
+		t.Fatalf("expected memory budget error for oversized headers, got %+v", res)
+	}
+	if len(res.Headers) != 0 {
+		t.Fatalf("expected Headers to be omitted when header budget exceeded, got %d headers", len(res.Headers))
+	}
+}
+
+func TestGateway_ServerTimeoutsAndMaxHeaderBytes(t *testing.T) {
+	t.Parallel()
+
+	cfg := DefaultConfig()
+	cfg.InternalSecret = testGatewaySecret
+	srv, err := NewServer(cfg, newTestLogger())
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer srv.Close()
+
+	if srv.transport.MaxResponseHeaderBytes != 64<<10 {
+		t.Fatalf("transport.MaxResponseHeaderBytes = %d, want %d", srv.transport.MaxResponseHeaderBytes, 64<<10)
+	}
+
+	mainSrv := srv.newHTTPServer()
+	if mainSrv.IdleTimeout != 60*time.Second || mainSrv.MaxHeaderBytes != 16<<10 {
+		t.Fatalf("main http.Server timeouts/limits = idle:%s maxHdr:%d, want 60s / 16KiB", mainSrv.IdleTimeout, mainSrv.MaxHeaderBytes)
+	}
+
+	metricsSrv := srv.newMetricsServer()
+	if metricsSrv.ReadTimeout != 10*time.Second ||
+		metricsSrv.WriteTimeout != 10*time.Second ||
+		metricsSrv.IdleTimeout != 60*time.Second ||
+		metricsSrv.MaxHeaderBytes != 16<<10 {
+		t.Fatalf("metrics http.Server = read:%s write:%s idle:%s maxHdr:%d, want 10s/10s/60s/16KiB",
+			metricsSrv.ReadTimeout, metricsSrv.WriteTimeout, metricsSrv.IdleTimeout, metricsSrv.MaxHeaderBytes)
+	}
+}
+
+func TestGateway_BatchWorkerPanicSanitizedResponseAndLogs(t *testing.T) {
+	t.Parallel()
+
+	var logs syncLogBuffer
+	cfg := DefaultConfig()
+	cfg.InternalSecret = testGatewaySecret
+	cfg.AllowPrivate = true
+
+	srv, err := NewServer(cfg, logx.NewLogger(&logs, slog.LevelDebug))
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer srv.Close()
+
+	srv.httpClient.Transport = roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		panic("boom https://" + "admin" + ":" + "SuperSecretPass99" + "@internal.local/db?token=HiddenTok88")
+	})
+
+	gw := httptest.NewServer(srv.Handler())
+	defer gw.Close()
+	signer, _ := internalauth.NewSigner(testGatewaySecret)
+
+	resp, raw := signedPost(t, signer, gw.URL, EndpointBatchFetch, BatchFetchRequest{
+		Requests: []FetchRequest{
+			{Method: http.MethodGet, URL: "https://127.0.0.1:443/trigger-panic"},
+		},
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", resp.StatusCode, raw)
+	}
+
+	var batchRes BatchFetchResponse
+	if err := json.Unmarshal(raw, &batchRes); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if len(batchRes.Results) != 1 {
+		t.Fatalf("len(Results) = %d, want 1", len(batchRes.Results))
+	}
+	if batchRes.Results[0].Error != "internal worker error" {
+		t.Fatalf("Results[0].Error = %q, want neutral %q", batchRes.Results[0].Error, "internal worker error")
+	}
+
+	logged := logs.String()
+	if !strings.Contains(logged, `"msg":"egress_gateway_batch_worker_panic"`) {
+		t.Fatalf("expected structured panic log, got:\n%s", logged)
+	}
+	for _, leak := range []string{"SuperSecretPass99", "HiddenTok88", "token="} {
+		if strings.Contains(logged, leak) || strings.Contains(string(raw), leak) {
+			t.Fatalf("panic secret %q leaked into response or logs", leak)
+		}
 	}
 }

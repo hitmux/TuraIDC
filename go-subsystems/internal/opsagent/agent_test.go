@@ -1027,3 +1027,107 @@ func TestArchiver_SkipsActiveAndTodayLogsEvenWhenOverMaxBytes(t *testing.T) {
 		}
 	}
 }
+
+type roundTripperFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripperFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+func TestAgent_MaxResponseHeaderBytesAndMetricsServerTimeouts(t *testing.T) {
+	t.Parallel()
+
+	targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		val := strings.Repeat("H", 1024)
+		for i := 0; i < 80; i++ {
+			w.Header().Set(fmt.Sprintf("X-Huge-%02d", i), val)
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer targetSrv.Close()
+
+	cfg := DefaultConfig()
+	cfg.HealthURL = targetSrv.URL + "/api/health"
+	cfg.ReadyURL = ""
+	cfg.MetricsAddr = ""
+
+	agent, err := NewAgent(cfg, logx.NewLogger(io.Discard, slog.LevelError))
+	if err != nil {
+		t.Fatalf("NewAgent: %v", err)
+	}
+
+	if tr, ok := agent.httpClient.Transport.(*http.Transport); !ok || tr.MaxResponseHeaderBytes != 64<<10 {
+		t.Fatalf("opsagent transport MaxResponseHeaderBytes not set to 64 KiB")
+	}
+
+	metricsSrv := agent.newMetricsServer()
+	if metricsSrv.ReadTimeout != 10*time.Second ||
+		metricsSrv.WriteTimeout != 10*time.Second ||
+		metricsSrv.IdleTimeout != 60*time.Second ||
+		metricsSrv.MaxHeaderBytes != 16<<10 {
+		t.Fatalf("metrics http.Server = read:%s write:%s idle:%s maxHdr:%d, want 10s/10s/60s/16KiB",
+			metricsSrv.ReadTimeout, metricsSrv.WriteTimeout, metricsSrv.IdleTimeout, metricsSrv.MaxHeaderBytes)
+	}
+
+	res := agent.ProbeOnce(context.Background())
+	if len(res) != 1 || res[0].OK {
+		t.Fatalf("expected >64 KiB response headers probe to fail, got %+v", res)
+	}
+}
+
+func TestAgent_BackgroundGoroutinePanicRecovery(t *testing.T) {
+	t.Parallel()
+
+	var logs syncBuffer
+	cfg := DefaultConfig()
+	cfg.HealthURL = "http://127.0.0.1:8000/api/health"
+	cfg.ReadyURL = ""
+	cfg.MetricsAddr = ""
+	cfg.ProbeInterval = 30 * time.Millisecond
+
+	agent, err := NewAgent(cfg, logx.NewLogger(&logs, slog.LevelDebug))
+	if err != nil {
+		t.Fatalf("NewAgent: %v", err)
+	}
+
+	var calls atomic.Int32
+	agent.httpClient.Transport = roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		calls.Add(1)
+		panic("probe boom https://" + "admin" + ":" + "OpsSecretPass" + "@127.0.0.1:8000/health?token=OpsSecretTok")
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- agent.Run(ctx)
+	}()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for calls.Load() < 2 && time.Now().Before(deadline) {
+		time.Sleep(15 * time.Millisecond)
+	}
+	cancel()
+
+	select {
+	case runErr := <-errCh:
+		if runErr != nil {
+			t.Fatalf("Run returned error: %v", runErr)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("ops-agent did not shut down cleanly after worker panic recovery")
+	}
+
+	if calls.Load() < 2 {
+		t.Fatalf("probe loop did not survive initial panic; calls=%d, want >= 2", calls.Load())
+	}
+
+	logged := logs.String()
+	if !strings.Contains(logged, `"msg":"ops_agent_worker_panic"`) {
+		t.Fatalf("expected ops_agent_worker_panic log, got:\n%s", logged)
+	}
+	for _, leak := range []string{"OpsSecretPass", "OpsSecretTok", "token="} {
+		if strings.Contains(logged, leak) {
+			t.Fatalf("panic secret %q leaked into ops-agent logs:\n%s", leak, logged)
+		}
+	}
+}

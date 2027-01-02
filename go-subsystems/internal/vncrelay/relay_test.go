@@ -307,6 +307,7 @@ func TestRelay_EndToEndBidirectionalBinaryForwarding(t *testing.T) {
 	cfg.InternalAPIBase = apiSrv.URL
 	cfg.InternalSecret = testSharedSecret
 	cfg.AllowPrivateUpstream = true
+	cfg.AllowInsecureWS = true
 	cfg.FirstFrameTimeout = 5 * time.Second
 	cfg.IdleTimeout = 10 * time.Second
 
@@ -427,6 +428,7 @@ func TestRelay_FirstFrameTimeoutReturns1011(t *testing.T) {
 	cfg.InternalAPIBase = apiSrv.URL
 	cfg.InternalSecret = testSharedSecret
 	cfg.AllowPrivateUpstream = true
+	cfg.AllowInsecureWS = true
 	cfg.FirstFrameTimeout = 200 * time.Millisecond
 	cfg.IdleTimeout = 5 * time.Second
 
@@ -535,6 +537,7 @@ func TestRelay_UpstreamFailureTriggersSingleRefreshAndReconnect(t *testing.T) {
 	cfg.InternalAPIBase = apiSrv.URL
 	cfg.InternalSecret = testSharedSecret
 	cfg.AllowPrivateUpstream = true
+	cfg.AllowInsecureWS = true
 
 	relaySrv, err := NewServer(cfg, newTestLogger())
 	if err != nil {
@@ -743,6 +746,7 @@ func TestRelay_SSRFBlocksPrivateUpstreamByDefault(t *testing.T) {
 	cfg.InternalAPIBase = apiSrv.URL
 	cfg.InternalSecret = testSharedSecret
 	cfg.AllowPrivateUpstream = false // Strict SSRF protection enabled (default).
+	cfg.AllowInsecureWS = true       // Isolate SSRF assertion from ws:// rejection.
 
 	relaySrv, err := NewServer(cfg, newTestLogger())
 	if err != nil {
@@ -804,6 +808,7 @@ func TestRelay_MaxConnectionsAndIdleTimeout(t *testing.T) {
 	cfg.InternalAPIBase = apiSrv.URL
 	cfg.InternalSecret = testSharedSecret
 	cfg.AllowPrivateUpstream = true
+	cfg.AllowInsecureWS = true
 	cfg.MaxConnections = 1
 	cfg.FirstFrameTimeout = 2 * time.Second
 	cfg.IdleTimeout = 250 * time.Millisecond
@@ -834,8 +839,12 @@ func TestRelay_MaxConnectionsAndIdleTimeout(t *testing.T) {
 		t.Fatalf("first frame read failed: %v", err)
 	}
 
-	// Second connection must be rejected with 503 while first is active.
-	resp, err := http.Get(edgeHTTP.URL + "/ws/vnc?token=conn-limit-token-2")
+	// Second WebSocket upgrade connection must be rejected with 503 while first is active.
+	req2, _ := http.NewRequest(http.MethodGet, edgeHTTP.URL+"/ws/vnc?token=conn-limit-token-2", nil)
+	req2.Header.Set("Upgrade", "websocket")
+	req2.Header.Set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+	req2.Header.Set("Origin", "https://console.example.com")
+	resp, err := http.DefaultClient.Do(req2)
 	if err != nil {
 		t.Fatalf("second request failed: %v", err)
 	}
@@ -903,6 +912,7 @@ func TestRelay_SanitizesUpstreamCredentialsInErrorLogs(t *testing.T) {
 	cfg.InternalAPIBase = apiSrv.URL
 	cfg.InternalSecret = testSharedSecret
 	cfg.AllowPrivateUpstream = true
+	cfg.AllowInsecureWS = true
 	cfg.HandshakeTimeout = 2 * time.Second
 
 	relaySrv, err := NewServer(cfg, logx.NewLogger(&logs, slog.LevelDebug))
@@ -996,6 +1006,7 @@ func TestRelay_DisablesHTTPRedirects(t *testing.T) {
 	cfg.InternalAPIBase = apiSrv.URL
 	cfg.InternalSecret = testSharedSecret
 	cfg.AllowPrivateUpstream = true
+	cfg.AllowInsecureWS = true
 	relaySrv, err := NewServer(cfg, newTestLogger())
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
@@ -1087,6 +1098,7 @@ func TestRelay_WriteTimeoutBoundsAndGracefulShutdownNoRace(t *testing.T) {
 	runCfg.InternalAPIBase = apiSrv.URL
 	runCfg.InternalSecret = testSharedSecret
 	runCfg.AllowPrivateUpstream = true
+	runCfg.AllowInsecureWS = true
 	runCfg.ShutdownTimeout = 2 * time.Second
 
 	relaySrv, err := NewServer(runCfg, newTestLogger())
@@ -1196,6 +1208,7 @@ func TestRelay_UnresponsiveClientBoundedCloseReleasesSlot(t *testing.T) {
 	cfg.InternalAPIBase = apiSrv.URL
 	cfg.InternalSecret = testSharedSecret
 	cfg.AllowPrivateUpstream = true
+	cfg.AllowInsecureWS = true
 	cfg.MaxConnections = 1
 	cfg.IdleTimeout = 300 * time.Second
 
@@ -1370,6 +1383,7 @@ func TestRelay_UpstreamTCPDropBeforeFirstFrameDelivers1011(t *testing.T) {
 	cfg.InternalAPIBase = apiSrv.URL
 	cfg.InternalSecret = testSharedSecret
 	cfg.AllowPrivateUpstream = true
+	cfg.AllowInsecureWS = true
 	cfg.FirstFrameTimeout = 5 * time.Second
 	cfg.IdleTimeout = 5 * time.Second
 
@@ -1547,5 +1561,416 @@ func TestExtractClientIP_PrefersXFFOverSpoofedXRealIPOnLoopback(t *testing.T) {
 	reqDirect.Header.Set("X-Real-IP", "198.51.100.22")
 	if got := extractClientIP(reqDirect); got != "203.0.113.55" {
 		t.Fatalf("extractClientIP() direct = %q, want 203.0.113.55", got)
+	}
+}
+
+func TestExtractClientIP_TrustedProxiesAndMultiHeaderXFF(t *testing.T) {
+	t.Parallel()
+
+	// Multiple X-Forwarded-For header lines must be parsed right-to-left across all header values,
+	// preventing attacker-injected first X-Forwarded-For header from overriding proxy-appended header.
+	reqMulti := httptest.NewRequest(http.MethodGet, "/ws/vnc", nil)
+	reqMulti.RemoteAddr = "127.0.0.1:45678"
+	reqMulti.Header.Add("X-Forwarded-For", "1.2.3.4")
+	reqMulti.Header.Add("X-Forwarded-For", "198.51.100.77")
+	if got := extractClientIP(reqMulti); got != "198.51.100.77" {
+		t.Fatalf("multi-header XFF = %q, want 198.51.100.77", got)
+	}
+
+	// Custom VNC_RELAY_TRUSTED_PROXIES strips trusted internal hops right-to-left.
+	trusted, err := parseTrustedProxies("127.0.0.1/32,10.0.0.0/8")
+	if err != nil {
+		t.Fatalf("parseTrustedProxies: %v", err)
+	}
+	reqChain := httptest.NewRequest(http.MethodGet, "/ws/vnc", nil)
+	reqChain.RemoteAddr = "10.0.0.5:45678"
+	reqChain.Header.Add("X-Forwarded-For", "1.2.3.4, 203.0.113.9")
+	reqChain.Header.Add("X-Forwarded-For", "10.10.10.10")
+	if got := extractClientIPWithTrustedProxies(reqChain, trusted); got != "203.0.113.9" {
+		t.Fatalf("multi-hop trusted XFF = %q, want 203.0.113.9", got)
+	}
+
+	// Disabled trusted proxies (empty) never trust XFF or X-Real-IP even from loopback.
+	reqDisabled := httptest.NewRequest(http.MethodGet, "/ws/vnc", nil)
+	reqDisabled.RemoteAddr = "127.0.0.1:45678"
+	reqDisabled.Header.Set("X-Forwarded-For", "198.51.100.10")
+	reqDisabled.Header.Set("X-Real-IP", "198.51.100.22")
+	if got := extractClientIPWithTrustedProxies(reqDisabled, nil); got != "127.0.0.1" {
+		t.Fatalf("disabled trusted proxies = %q, want 127.0.0.1", got)
+	}
+
+	// Invalid CIDR in VNC_RELAY_TRUSTED_PROXIES fails closed.
+	if _, err := LoadConfig(nil, func(key string) (string, bool) {
+		switch key {
+		case "VNC_RELAY_INTERNAL_SECRET":
+			return testSharedSecret, true
+		case "VNC_RELAY_TRUSTED_PROXIES":
+			return "not-a-valid-cidr", true
+		default:
+			return "", false
+		}
+	}); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("LoadConfig invalid trusted proxies = %v, want ErrInvalidConfig", err)
+	}
+}
+
+func TestRelay_RejectsInsecureWSByDefaultAndAllowsWhenOptedIn(t *testing.T) {
+	t.Parallel()
+
+	if DefaultConfig().AllowInsecureWS {
+		t.Fatalf("DefaultConfig().AllowInsecureWS must default to false")
+	}
+
+	// Verify wss:// URL succeeds even when AllowInsecureWS is false.
+	u, _, err := buildUpstreamURLAndOrigin(&UpstreamParams{
+		Host:    "127.0.0.1",
+		Port:    5900,
+		Path:    "/websockify",
+		Encrypt: true,
+	}, "https://console.example.com", true, false)
+	if err != nil || !strings.HasPrefix(u, "wss://") {
+		t.Fatalf("buildUpstreamURLAndOrigin(encrypt=true) = %q, %v; want wss://", u, err)
+	}
+
+	var upstreamHit atomic.Bool
+	upstreamSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamHit.Store(true)
+		http.Error(w, "should not be reached", http.StatusTeapot)
+	}))
+	defer upstreamSrv.Close()
+
+	upHost, upPort := hostPortOf(t, upstreamSrv.URL)
+	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0,
+			"data": map[string]any{
+				"host":           upHost,
+				"port":           upPort,
+				"path":           "/websockify",
+				"encrypt":        "0",
+				"allowed_origin": "https://console.example.com",
+			},
+		})
+	}))
+	defer apiSrv.Close()
+
+	cfg := DefaultConfig()
+	cfg.InternalAPIBase = apiSrv.URL
+	cfg.InternalSecret = testSharedSecret
+	cfg.AllowPrivateUpstream = true
+	// AllowInsecureWS intentionally left at default false.
+
+	relaySrv, err := NewServer(cfg, newTestLogger())
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	edgeHTTP := httptest.NewServer(relaySrv.Handler())
+	defer edgeHTTP.Close()
+
+	req, _ := http.NewRequest(http.MethodGet, edgeHTTP.URL+"/ws/vnc?token=insecure-ws-blocked-tok", nil)
+	req.Header.Set("Upgrade", "websocket")
+	req.Header.Set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+	req.Header.Set("Origin", "https://console.example.com")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("request failed: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusBadGateway {
+		t.Fatalf("status = %d, want 502 when AllowInsecureWS=false", resp.StatusCode)
+	}
+	if upstreamHit.Load() {
+		t.Fatalf("plaintext ws:// upstream was contacted despite AllowInsecureWS=false")
+	}
+
+	// Verify VNC_RELAY_ALLOW_INSECURE_WS=true env parsing.
+	cfgOptIn, err := LoadConfig(nil, func(key string) (string, bool) {
+		switch key {
+		case "VNC_RELAY_INTERNAL_SECRET":
+			return testSharedSecret, true
+		case "VNC_RELAY_ALLOW_INSECURE_WS":
+			return "true", true
+		default:
+			return "", false
+		}
+	})
+	if err != nil || !cfgOptIn.AllowInsecureWS {
+		t.Fatalf("LoadConfig(VNC_RELAY_ALLOW_INSECURE_WS=true) = %+v, %v", cfgOptIn, err)
+	}
+}
+
+func TestRelay_SlotOrderingAndPerIPPerServiceQuotas(t *testing.T) {
+	t.Parallel()
+
+	upstreamSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.CloseNow() }()
+		_ = conn.Write(r.Context(), websocket.MessageBinary, []byte("RFB 003.008\n"))
+		_, _, _ = conn.Read(r.Context())
+	}))
+	defer upstreamSrv.Close()
+
+	upHost, upPort := hostPortOf(t, upstreamSrv.URL)
+	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Token string `json:"token"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		svcID := 99
+		if strings.Contains(req.Token, "svc100") {
+			svcID = 100
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0,
+			"data": map[string]any{
+				"host":           upHost,
+				"port":           upPort,
+				"path":           "/websockify",
+				"encrypt":        "0",
+				"service_id":     svcID,
+				"allowed_origin": "https://console.example.com",
+			},
+		})
+	}))
+	defer apiSrv.Close()
+
+	cfg := DefaultConfig()
+	cfg.InternalAPIBase = apiSrv.URL
+	cfg.InternalSecret = testSharedSecret
+	cfg.AllowPrivateUpstream = true
+	cfg.AllowInsecureWS = true
+	cfg.MaxConnections = 10
+	cfg.MaxConnectionsPerIP = 2
+	cfg.MaxConnectionsPerService = 2
+	cfg.IdleTimeout = 10 * time.Second
+
+	relaySrv, err := NewServer(cfg, newTestLogger())
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer relaySrv.CloseSessions()
+
+	edgeHTTP := httptest.NewServer(relaySrv.Handler())
+	defer edgeHTTP.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	dial := func(token, xff string) (*websocket.Conn, *http.Response, error) {
+		wsURL := "ws" + strings.TrimPrefix(edgeHTTP.URL, "http") + "/ws/vnc?token=" + token
+		return websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+			HTTPHeader: http.Header{
+				"Origin":          []string{"https://console.example.com"},
+				"X-Forwarded-For": []string{xff},
+			},
+		})
+	}
+
+	// 1. Per-IP quota = 2: two connections from IP A succeed, third from IP A fails with 429.
+	c1, _, err := dial("quota-token-svc100-01", "203.0.113.50")
+	if err != nil {
+		t.Fatalf("c1 dial: %v", err)
+	}
+	defer func() { _ = c1.CloseNow() }()
+	_, _, _ = c1.Read(ctx)
+
+	c2, _, err := dial("quota-token-svc100-02", "203.0.113.50")
+	if err != nil {
+		t.Fatalf("c2 dial: %v", err)
+	}
+	defer func() { _ = c2.CloseNow() }()
+	_, _, _ = c2.Read(ctx)
+
+	_, respIP, err := dial("quota-token-svc99-03", "203.0.113.50")
+	if err == nil || respIP == nil || respIP.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("3rd connection from same IP: resp=%v err=%v, want 429", respIP, err)
+	}
+
+	// 2. Per-service quota = 2: even from a different IP, 3rd connection to service_id=100 fails with 429.
+	_, respSvc, err := dial("quota-token-svc100-04", "203.0.113.51")
+	if err == nil || respSvc == nil || respSvc.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("3rd connection to service_id=100: resp=%v err=%v, want 429", respSvc, err)
+	}
+
+	// Different IP AND different service_id=99 succeeds.
+	c3, _, err := dial("quota-token-svc99-05", "203.0.113.51")
+	if err != nil {
+		t.Fatalf("c3 dial for different IP+service: %v", err)
+	}
+	defer func() { _ = c3.CloseNow() }()
+	_, _, _ = c3.Read(ctx)
+
+	// 3. Slot ordering check: even when global connSlots is artificially full, non-WebSocket request gets 400 (not 503).
+	filled := 0
+	for {
+		select {
+		case relaySrv.connSlots <- struct{}{}:
+			filled++
+		default:
+			goto full
+		}
+	}
+full:
+	defer func() {
+		for i := 0; i < filled; i++ {
+			<-relaySrv.connSlots
+		}
+	}()
+	plainResp, err := http.Get(edgeHTTP.URL + "/ws/vnc?token=valid-shape-token-12345")
+	if err != nil {
+		t.Fatalf("plain GET while full: %v", err)
+	}
+	_ = plainResp.Body.Close()
+	if plainResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("non-WebSocket GET while connSlots full = %d, want 400 (checked before connSlots)", plainResp.StatusCode)
+	}
+	// Release artificially filled slots so c1/c2/c3 teardown and new dial work cleanly.
+	for i := 0; i < filled; i++ {
+		<-relaySrv.connSlots
+	}
+	filled = 0
+
+	// 4. Closing c1 releases both IP and service_id slots cleanly.
+	_ = c1.Close(websocket.StatusNormalClosure, "bye")
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		relaySrv.quotaMu.Lock()
+		ipCnt := relaySrv.activeByIP["203.0.113.50"]
+		svcCnt := relaySrv.activeByService[100]
+		relaySrv.quotaMu.Unlock()
+		if ipCnt == 1 && svcCnt == 1 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	c4, _, err := dial("quota-token-svc100-06", "203.0.113.50")
+	if err != nil {
+		t.Fatalf("c4 dial after release failed: %v", err)
+	}
+	_ = c4.Close(websocket.StatusNormalClosure, "done")
+}
+
+func TestRelay_MaxResponseHeaderBytesAndServerTimeouts(t *testing.T) {
+	t.Parallel()
+
+	upstreamSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		val := strings.Repeat("H", 1024)
+		for i := 0; i < 80; i++ {
+			w.Header().Set(fmt.Sprintf("X-Huge-%02d", i), val)
+		}
+		w.WriteHeader(http.StatusSwitchingProtocols)
+	}))
+	defer upstreamSrv.Close()
+
+	upHost, upPort := hostPortOf(t, upstreamSrv.URL)
+	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0,
+			"data": map[string]any{
+				"host":           upHost,
+				"port":           upPort,
+				"path":           "/websockify",
+				"encrypt":        "0",
+				"allowed_origin": "https://console.example.com",
+			},
+		})
+	}))
+	defer apiSrv.Close()
+
+	cfg := DefaultConfig()
+	cfg.InternalAPIBase = apiSrv.URL
+	cfg.InternalSecret = testSharedSecret
+	cfg.AllowPrivateUpstream = true
+	cfg.AllowInsecureWS = true
+
+	relaySrv, err := NewServer(cfg, newTestLogger())
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+
+	if tr, ok := relaySrv.upstreamHTTPClient.Transport.(*http.Transport); !ok || tr.MaxResponseHeaderBytes != 64<<10 {
+		t.Fatalf("upstream transport MaxResponseHeaderBytes not set to 64 KiB")
+	}
+
+	mainSrv := relaySrv.newHTTPServer()
+	if mainSrv.IdleTimeout != 60*time.Second || mainSrv.MaxHeaderBytes != 16<<10 {
+		t.Fatalf("main http.Server = idle:%s maxHdr:%d, want 60s/16KiB", mainSrv.IdleTimeout, mainSrv.MaxHeaderBytes)
+	}
+
+	metricsSrv := relaySrv.newMetricsServer()
+	if metricsSrv.ReadTimeout != 10*time.Second ||
+		metricsSrv.WriteTimeout != 10*time.Second ||
+		metricsSrv.IdleTimeout != 60*time.Second ||
+		metricsSrv.MaxHeaderBytes != 16<<10 {
+		t.Fatalf("metrics http.Server = read:%s write:%s idle:%s maxHdr:%d, want 10s/10s/60s/16KiB",
+			metricsSrv.ReadTimeout, metricsSrv.WriteTimeout, metricsSrv.IdleTimeout, metricsSrv.MaxHeaderBytes)
+	}
+
+	edgeHTTP := httptest.NewServer(relaySrv.Handler())
+	defer edgeHTTP.Close()
+
+	req, _ := http.NewRequest(http.MethodGet, edgeHTTP.URL+"/ws/vnc?token=huge-header-upstream-tok", nil)
+	req.Header.Set("Upgrade", "websocket")
+	req.Header.Set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+	req.Header.Set("Origin", "https://console.example.com")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("request failed: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusBadGateway {
+		t.Fatalf("status = %d, want 502 on >64 KiB upstream headers", resp.StatusCode)
+	}
+}
+
+func TestRelay_PumpGoroutinePanicRecovery(t *testing.T) {
+	t.Parallel()
+
+	var logs syncLogBuf
+	cfg := DefaultConfig()
+	cfg.InternalSecret = testSharedSecret
+	cfg.FirstFrameTimeout = 2 * time.Second
+	cfg.IdleTimeout = 2 * time.Second
+
+	relaySrv, err := NewServer(cfg, logx.NewLogger(&logs, slog.LevelDebug))
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	relaySrv.closeTimeoutOverride = 150 * time.Millisecond
+
+	wsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+		if err != nil {
+			return
+		}
+		// Intentionally pass nil upstreamConn to trigger a panic in the upstream->client pump goroutine.
+		relaySrv.relaySession(c, nil, "tok-****-pani")
+	}))
+	defer wsSrv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	wsURL := "ws" + strings.TrimPrefix(wsSrv.URL, "http")
+	clientConn, _, err := websocket.Dial(ctx, wsURL, nil)
+	if err != nil {
+		t.Fatalf("dial failed: %v", err)
+	}
+	defer func() { _ = clientConn.CloseNow() }()
+
+	_, _, readErr := clientConn.Read(ctx)
+	if readErr == nil {
+		t.Fatalf("expected client connection to be closed after pump panic recovery")
+	}
+
+	logged := logs.String()
+	if !strings.Contains(logged, `"msg":"vnc_relay_pump_panic"`) {
+		t.Fatalf("expected vnc_relay_pump_panic log, got:\n%s", logged)
 	}
 }

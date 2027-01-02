@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"strconv"
 	"strings"
@@ -35,7 +36,19 @@ const (
 	defaultConsumeRateBurst      = 20
 	defaultConsumeRateMaxEntries = 4096
 	defaultConsumeRateIdleTTL    = 5 * time.Minute
+	maxResponseHeaderBytes       = 64 << 10 // 64 KiB cap on upstream HTTP response headers
+	maxServerHeaderBytes         = 16 << 10 // 16 KiB cap on inbound HTTP request headers
 )
+
+var defaultTrustedProxyPrefixes = mustParseDefaultTrustedProxies()
+
+func mustParseDefaultTrustedProxies() []netip.Prefix {
+	pfxs, err := parseTrustedProxies(DefaultTrustedProxies)
+	if err != nil {
+		panic(err)
+	}
+	return pfxs
+}
 
 // Server implements the transparent noVNC WebSocket relay.
 type Server struct {
@@ -45,8 +58,13 @@ type Server struct {
 	apiClient          *InternalClient
 	upstreamHTTPClient *http.Client
 	consumeLimiter     *consumeRateLimiter
+	trustedProxies     []netip.Prefix
 
 	connSlots chan struct{}
+
+	quotaMu         sync.Mutex
+	activeByIP      map[string]int
+	activeByService map[int64]int
 
 	stateMu        sync.Mutex
 	shuttingDown   bool
@@ -82,21 +100,28 @@ func NewServer(cfg Config, logger *slog.Logger) (*Server, error) {
 		return nil, err
 	}
 
+	trustedProxies, err := parseTrustedProxies(cfg.TrustedProxies)
+	if err != nil {
+		return nil, err
+	}
+
 	transport := &http.Transport{
-		Proxy:               nil, // Never bypass SSRF policy via environment HTTP proxies.
-		DialContext:         netguard.SafeDialContext(cfg.AllowPrivateUpstream, cfg.HandshakeTimeout),
-		TLSClientConfig:     tlsCfg,
-		TLSHandshakeTimeout: cfg.HandshakeTimeout,
-		ForceAttemptHTTP2:   false, // WebSocket Upgrade requires HTTP/1.1.
+		Proxy:                  nil, // Never bypass SSRF policy via environment HTTP proxies.
+		DialContext:            netguard.SafeDialContext(cfg.AllowPrivateUpstream, cfg.HandshakeTimeout),
+		TLSClientConfig:        tlsCfg,
+		TLSHandshakeTimeout:    cfg.HandshakeTimeout,
+		MaxResponseHeaderBytes: maxResponseHeaderBytes,
+		ForceAttemptHTTP2:      false, // WebSocket Upgrade requires HTTP/1.1.
 	}
 
 	shutdownCtx, shutdownCancel := context.WithCancel(context.Background())
 
 	return &Server{
-		cfg:       cfg,
-		logger:    logger,
-		metrics:   telemetry.NewMetrics(),
-		apiClient: apiClient,
+		cfg:            cfg,
+		logger:         logger,
+		metrics:        telemetry.NewMetrics(),
+		apiClient:      apiClient,
+		trustedProxies: trustedProxies,
 		consumeLimiter: newConsumeRateLimiter(
 			defaultConsumeRatePerSec,
 			defaultConsumeRateBurst,
@@ -110,9 +135,11 @@ func NewServer(cfg Config, logger *slog.Logger) (*Server, error) {
 				return http.ErrUseLastResponse
 			},
 		},
-		connSlots:      make(chan struct{}, cfg.MaxConnections),
-		shutdownCtx:    shutdownCtx,
-		shutdownCancel: shutdownCancel,
+		connSlots:       make(chan struct{}, cfg.MaxConnections),
+		activeByIP:      make(map[string]int),
+		activeByService: make(map[int64]int),
+		shutdownCtx:     shutdownCtx,
+		shutdownCancel:  shutdownCancel,
 	}, nil
 }
 
@@ -126,6 +153,26 @@ func (s *Server) Handler() http.Handler {
 	return http.HandlerFunc(s.serveHTTP)
 }
 
+func (s *Server) newHTTPServer() *http.Server {
+	return &http.Server{
+		Handler:           s.Handler(),
+		ReadHeaderTimeout: s.cfg.HandshakeTimeout,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    maxServerHeaderBytes,
+	}
+}
+
+func (s *Server) newMetricsServer() *http.Server {
+	return &http.Server{
+		Handler:           s.metrics.Handler(),
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      10 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    maxServerHeaderBytes,
+	}
+}
+
 // Run starts the VNC relay server (and optional metrics server) and blocks until
 // ctx is canceled or a fatal listen error occurs, performing graceful shutdown.
 func (s *Server) Run(ctx context.Context) error {
@@ -135,10 +182,7 @@ func (s *Server) Run(ctx context.Context) error {
 		return fmt.Errorf("vncrelay: listen %s: %w", listenAddr, err)
 	}
 
-	httpServer := &http.Server{
-		Handler:           s.Handler(),
-		ReadHeaderTimeout: s.cfg.HandshakeTimeout,
-	}
+	httpServer := s.newHTTPServer()
 
 	var metricsServer *http.Server
 	var metricsLn net.Listener
@@ -148,10 +192,7 @@ func (s *Server) Run(ctx context.Context) error {
 			_ = ln.Close()
 			return fmt.Errorf("vncrelay: listen metrics %s: %w", s.cfg.MetricsAddr, err)
 		}
-		metricsServer = &http.Server{
-			Handler:           s.metrics.Handler(),
-			ReadHeaderTimeout: 5 * time.Second,
-		}
+		metricsServer = s.newMetricsServer()
 	}
 
 	errCh := make(chan error, 2)
@@ -175,8 +216,11 @@ func (s *Server) Run(ctx context.Context) error {
 		"path", s.cfg.Path,
 		"metrics_addr", s.cfg.MetricsAddr,
 		"max_connections", s.cfg.MaxConnections,
+		"max_connections_per_ip", s.cfg.MaxConnectionsPerIP,
+		"max_connections_per_service", s.cfg.MaxConnectionsPerService,
 		"ssl_verify", s.cfg.SSLVerify,
 		"allow_private_upstream", s.cfg.AllowPrivateUpstream,
+		"allow_insecure_ws", s.cfg.AllowInsecureWS,
 	)
 
 	var runErr error
@@ -290,17 +334,6 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Enforce concurrency cap before performing control-plane or upstream work.
-	select {
-	case s.connSlots <- struct{}{}:
-		defer func() { <-s.connSlots }()
-	default:
-		s.metrics.IncRejected()
-		s.logger.Warn("vnc_relay_capacity_reached", "max_connections", s.cfg.MaxConnections)
-		http.Error(w, "service unavailable: max connections reached", http.StatusServiceUnavailable)
-		return
-	}
-
 	token := strings.TrimSpace(r.URL.Query().Get("token"))
 	if token == "" {
 		s.metrics.IncRejected()
@@ -313,7 +346,7 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Validate WebSocket Upgrade headers BEFORE consuming single-use relay tokens.
+	// Validate WebSocket Upgrade headers BEFORE consuming single-use relay tokens or slots.
 	if !strings.EqualFold(strings.TrimSpace(r.Header.Get("Upgrade")), "websocket") ||
 		strings.TrimSpace(r.Header.Get("Sec-WebSocket-Key")) == "" {
 		s.metrics.IncRejected()
@@ -321,9 +354,9 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Enforce per-IP consume rate limit before touching Laravel's internal API.
+	// Enforce per-IP consume rate limit before acquiring slots or touching Laravel's internal API.
+	clientIP := s.extractClientIP(r)
 	if s.consumeLimiter != nil {
-		clientIP := extractClientIP(r)
 		if !s.consumeLimiter.Allow(clientIP) {
 			s.metrics.IncRejected()
 			s.logger.Warn("vnc_relay_rate_limited", "client_ip", clientIP)
@@ -331,6 +364,29 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "too many requests", http.StatusTooManyRequests)
 			return
 		}
+	}
+
+	// Enforce per-IP active session quota before acquiring global capacity.
+	if !s.tryAcquireIPSlot(clientIP) {
+		s.metrics.IncRejected()
+		s.logger.Warn("vnc_relay_ip_quota_reached",
+			"client_ip", clientIP,
+			"max_connections_per_ip", s.cfg.MaxConnectionsPerIP,
+		)
+		http.Error(w, "too many active connections for client IP", http.StatusTooManyRequests)
+		return
+	}
+	defer s.releaseIPSlot(clientIP)
+
+	// Enforce global concurrency cap after lightweight input/upgrade/rate checks.
+	select {
+	case s.connSlots <- struct{}{}:
+		defer func() { <-s.connSlots }()
+	default:
+		s.metrics.IncRejected()
+		s.logger.Warn("vnc_relay_capacity_reached", "max_connections", s.cfg.MaxConnections)
+		http.Error(w, "service unavailable: max connections reached", http.StatusServiceUnavailable)
+		return
 	}
 
 	maskedToken := logx.MaskToken(token)
@@ -376,6 +432,21 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		)
 		http.Error(w, "origin forbidden", http.StatusForbidden)
 		return
+	}
+
+	// Enforce per-service_id active session quota when service_id is present.
+	if serviceID := int64(params.ServiceID); serviceID > 0 {
+		if !s.tryAcquireServiceSlot(serviceID) {
+			s.metrics.IncRejected()
+			s.logger.Warn("vnc_relay_service_quota_reached",
+				"token", maskedToken,
+				"service_id", serviceID,
+				"max_connections_per_service", s.cfg.MaxConnectionsPerService,
+			)
+			http.Error(w, "too many active connections for service", http.StatusTooManyRequests)
+			return
+		}
+		defer s.releaseServiceSlot(serviceID)
 	}
 
 	clientWantsBinary := clientRequestsSubprotocol(r, binarySubprotocol)
@@ -476,7 +547,7 @@ func (s *Server) connectUpstreamWithRefresh(
 }
 
 func (s *Server) dialUpstream(ctx context.Context, params *UpstreamParams, requestBinary bool) (*websocket.Conn, error) {
-	upstreamURL, upstreamOrigin, err := buildUpstreamURLAndOrigin(params, s.cfg.DefaultOrigin, s.cfg.AllowPrivateUpstream)
+	upstreamURL, upstreamOrigin, err := buildUpstreamURLAndOrigin(params, s.cfg.DefaultOrigin, s.cfg.AllowPrivateUpstream, s.cfg.AllowInsecureWS)
 	if err != nil {
 		return nil, err
 	}
@@ -582,12 +653,20 @@ func (s *Server) relaySession(clientConn, upstreamConn *websocket.Conn, maskedTo
 
 	closeClient := func(code websocket.StatusCode, reason string) {
 		closeClientOnce.Do(func() {
+			if clientConn == nil {
+				clientReadCancel()
+				return
+			}
 			closeConnPolite(clientConn, clientReadCancel, code, reason, true)
 		})
 	}
 
 	closeUpstream := func(code websocket.StatusCode, reason string) {
 		closeUpstreamOnce.Do(func() {
+			if upstreamConn == nil {
+				upstreamReadCancel()
+				return
+			}
 			closeConnPolite(upstreamConn, upstreamReadCancel, code, reason, false)
 		})
 	}
@@ -598,6 +677,24 @@ func (s *Server) relaySession(clientConn, upstreamConn *websocket.Conn, maskedTo
 	// Upstream -> Client
 	go func() {
 		defer pumpWg.Done()
+		defer func() {
+			if rec := recover(); rec != nil {
+				s.logger.Error("vnc_relay_pump_panic",
+					"direction", "upstream_to_client",
+					"token", maskedToken,
+					"panic", sanitizePanicValue(rec),
+				)
+				if tearingDown.CompareAndSwap(false, true) {
+					sessionCancel()
+					upstreamReadCancel()
+					if upstreamConn != nil {
+						_ = upstreamConn.CloseNow()
+					}
+					closeClient(websocket.StatusInternalError, "internal relay error")
+					finishTeardown()
+				}
+			}
+		}()
 		for {
 			msgType, data, err := upstreamConn.Read(upstreamReadCtx)
 			if err != nil {
@@ -648,6 +745,24 @@ func (s *Server) relaySession(clientConn, upstreamConn *websocket.Conn, maskedTo
 	// Client -> Upstream
 	go func() {
 		defer pumpWg.Done()
+		defer func() {
+			if rec := recover(); rec != nil {
+				s.logger.Error("vnc_relay_pump_panic",
+					"direction", "client_to_upstream",
+					"token", maskedToken,
+					"panic", sanitizePanicValue(rec),
+				)
+				if tearingDown.CompareAndSwap(false, true) {
+					sessionCancel()
+					clientReadCancel()
+					if clientConn != nil {
+						_ = clientConn.CloseNow()
+					}
+					closeUpstream(websocket.StatusInternalError, "internal relay error")
+					finishTeardown()
+				}
+			}
+		}()
 		for {
 			msgType, data, err := clientConn.Read(clientReadCtx)
 			if err != nil {
@@ -790,7 +905,7 @@ cleanup:
 	pumpWg.Wait()
 }
 
-func buildUpstreamURLAndOrigin(params *UpstreamParams, defaultOrigin string, allowPrivate bool) (string, string, error) {
+func buildUpstreamURLAndOrigin(params *UpstreamParams, defaultOrigin string, allowPrivate bool, allowInsecureWS bool) (string, string, error) {
 	host := strings.TrimSpace(params.Host)
 	port := int(params.Port)
 	if host == "" || port <= 0 || port > 65535 {
@@ -818,9 +933,12 @@ func buildUpstreamURLAndOrigin(params *UpstreamParams, defaultOrigin string, all
 		}
 	}
 
-	scheme := "ws"
-	if bool(params.Encrypt) {
-		scheme = "wss"
+	scheme := "wss"
+	if !bool(params.Encrypt) {
+		if !allowInsecureWS {
+			return "", "", errors.New("insecure ws:// upstream is disabled; enable encrypt or VNC_RELAY_ALLOW_INSECURE_WS")
+		}
+		scheme = "ws"
 	}
 
 	unbracketedHost := strings.Trim(host, "[]")
@@ -903,37 +1021,155 @@ func isValidRelayToken(token string) bool {
 	return true
 }
 
+func (s *Server) tryAcquireIPSlot(ip string) bool {
+	if s.cfg.MaxConnectionsPerIP <= 0 {
+		return true
+	}
+	s.quotaMu.Lock()
+	defer s.quotaMu.Unlock()
+	if s.activeByIP[ip] >= s.cfg.MaxConnectionsPerIP {
+		return false
+	}
+	s.activeByIP[ip]++
+	return true
+}
+
+func (s *Server) releaseIPSlot(ip string) {
+	if s.cfg.MaxConnectionsPerIP <= 0 {
+		return
+	}
+	s.quotaMu.Lock()
+	defer s.quotaMu.Unlock()
+	if cur := s.activeByIP[ip]; cur <= 1 {
+		delete(s.activeByIP, ip)
+	} else {
+		s.activeByIP[ip] = cur - 1
+	}
+}
+
+func (s *Server) tryAcquireServiceSlot(serviceID int64) bool {
+	if serviceID <= 0 || s.cfg.MaxConnectionsPerService <= 0 {
+		return true
+	}
+	s.quotaMu.Lock()
+	defer s.quotaMu.Unlock()
+	if s.activeByService[serviceID] >= s.cfg.MaxConnectionsPerService {
+		return false
+	}
+	s.activeByService[serviceID]++
+	return true
+}
+
+func (s *Server) releaseServiceSlot(serviceID int64) {
+	if serviceID <= 0 || s.cfg.MaxConnectionsPerService <= 0 {
+		return
+	}
+	s.quotaMu.Lock()
+	defer s.quotaMu.Unlock()
+	if cur := s.activeByService[serviceID]; cur <= 1 {
+		delete(s.activeByService, serviceID)
+	} else {
+		s.activeByService[serviceID] = cur - 1
+	}
+}
+
+func (s *Server) extractClientIP(r *http.Request) string {
+	return extractClientIPWithTrustedProxies(r, s.trustedProxies)
+}
+
 func extractClientIP(r *http.Request) string {
+	return extractClientIPWithTrustedProxies(r, defaultTrustedProxyPrefixes)
+}
+
+func extractClientIPWithTrustedProxies(r *http.Request, trustedProxies []netip.Prefix) string {
 	remoteHost := strings.TrimSpace(r.RemoteAddr)
 	if h, _, err := net.SplitHostPort(remoteHost); err == nil {
 		remoteHost = h
 	}
-	remoteIP := net.ParseIP(strings.Trim(remoteHost, "[]"))
-	if remoteIP != nil && remoteIP.IsLoopback() {
-		// 多跳代理链路下优先从右向左解析受控代理追加的 X-Forwarded-For，
-		// 仅在缺失或无合法 IP 时回退到单值 X-Real-IP，避免漏洗 X-Real-IP 导致限流绕过。
-		if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
-			parts := strings.Split(xff, ",")
-			for i := len(parts) - 1; i >= 0; i-- {
-				cand := strings.TrimSpace(parts[i])
-				if parsed := net.ParseIP(strings.Trim(cand, "[]")); parsed != nil {
-					return parsed.String()
-				}
-			}
+	remoteAddr, remoteOK := parseClientAddr(remoteHost)
+	if remoteOK && isTrustedProxy(remoteAddr, trustedProxies) {
+		// 多跳代理链路下合并全部 X-Forwarded-For 头值并从右向左剥离受信任代理，
+		// 避免多头注入绕过或盲信客户端伪造的首段地址；无合法 XFF 时再回退 X-Real-IP。
+		if ip, ok := parseXFFRightToLeft(r.Header.Values("X-Forwarded-For"), trustedProxies); ok {
+			return ip
 		}
-		if realIP := strings.TrimSpace(r.Header.Get("X-Real-IP")); realIP != "" {
-			if parsed := net.ParseIP(strings.Trim(realIP, "[]")); parsed != nil {
-				return parsed.String()
-			}
+		if realIP, ok := parseClientAddr(r.Header.Get("X-Real-IP")); ok {
+			return realIP.String()
 		}
 	}
-	if remoteIP != nil {
-		return remoteIP.String()
+	if remoteOK {
+		return remoteAddr.String()
 	}
 	if remoteHost != "" {
 		return remoteHost
 	}
 	return "unknown"
+}
+
+func parseClientAddr(raw string) (netip.Addr, bool) {
+	trimmed := strings.Trim(strings.TrimSpace(raw), "[]")
+	if trimmed == "" {
+		return netip.Addr{}, false
+	}
+	addr, err := netip.ParseAddr(trimmed)
+	if err != nil {
+		return netip.Addr{}, false
+	}
+	return addr.Unmap(), true
+}
+
+func isTrustedProxy(addr netip.Addr, trusted []netip.Prefix) bool {
+	for _, pfx := range trusted {
+		if pfx.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+func parseXFFRightToLeft(headerValues []string, trusted []netip.Prefix) (string, bool) {
+	if len(headerValues) == 0 {
+		return "", false
+	}
+	var entries []string
+	for _, header := range headerValues {
+		for _, part := range strings.Split(header, ",") {
+			if trimmed := strings.TrimSpace(part); trimmed != "" {
+				entries = append(entries, trimmed)
+			}
+		}
+	}
+	var lastValid netip.Addr
+	var hasValid bool
+	for i := len(entries) - 1; i >= 0; i-- {
+		addr, ok := parseClientAddr(entries[i])
+		if !ok {
+			if hasValid {
+				return lastValid.String(), true
+			}
+			return "", false
+		}
+		lastValid = addr
+		hasValid = true
+		if !isTrustedProxy(addr, trusted) {
+			return addr.String(), true
+		}
+	}
+	if hasValid {
+		return lastValid.String(), true
+	}
+	return "", false
+}
+
+func sanitizePanicValue(rec any) string {
+	switch v := rec.(type) {
+	case error:
+		return logx.SanitizeURLError(v)
+	case string:
+		return logx.SanitizeURLError(errors.New(v))
+	default:
+		return logx.SanitizeURLError(fmt.Errorf("%v", v))
+	}
 }
 
 type ipBucket struct {

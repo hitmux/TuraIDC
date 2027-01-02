@@ -151,27 +151,41 @@ func (s *Signer) SignRequest(req *http.Request, body []byte) error {
 	return nil
 }
 
-// Verify checks timestamp freshness and validates the HMAC-SHA256 signature in constant time.
-func (s *Signer) Verify(method, path string, body []byte, timestamp, nonce, signature string) error {
+// PrecheckRequest validates internal authentication headers (presence, nonce length,
+// timestamp format and clock skew window, and 64-char hex signature format) before
+// reading r.Body so unauthenticated or malformed requests can be rejected cheaply.
+func (s *Signer) PrecheckRequest(req *http.Request) error {
+	if req == nil || req.URL == nil {
+		return errors.New("internalauth: nil request or URL")
+	}
+	_, err := s.precheckHeaders(
+		req.Header.Get(HeaderTimestamp),
+		req.Header.Get(HeaderNonce),
+		req.Header.Get(HeaderSignature),
+	)
+	return err
+}
+
+func (s *Signer) precheckHeaders(timestamp, nonce, signature string) ([]byte, error) {
 	if len(s.secret) == 0 {
-		return ErrEmptySecret
+		return nil, ErrEmptySecret
 	}
 	timestamp = strings.TrimSpace(timestamp)
 	nonce = strings.TrimSpace(nonce)
 	signature = strings.TrimSpace(signature)
 	if timestamp == "" || nonce == "" || signature == "" {
-		return ErrMissingHeader
+		return nil, ErrMissingHeader
 	}
 	if len(nonce) < MinNonceLength || len(nonce) > MaxNonceLength {
-		return ErrInvalidNonce
+		return nil, ErrInvalidNonce
 	}
 	if !isASCIIDigits(timestamp) {
-		return ErrInvalidTimestamp
+		return nil, ErrInvalidTimestamp
 	}
 
 	unixSec, err := strconv.ParseInt(timestamp, 10, 64)
 	if err != nil {
-		return ErrInvalidTimestamp
+		return nil, ErrInvalidTimestamp
 	}
 
 	delta := s.now().UTC().Sub(time.Unix(unixSec, 0).UTC())
@@ -179,15 +193,33 @@ func (s *Signer) Verify(method, path string, body []byte, timestamp, nonce, sign
 		delta = -delta
 	}
 	if delta > s.maxSkew {
-		return ErrClockSkew
+		return nil, ErrClockSkew
 	}
 
+	if len(signature) != hex.EncodedLen(sha256.Size) {
+		return nil, ErrInvalidSignature
+	}
 	gotMAC, err := hex.DecodeString(signature)
 	if err != nil || len(gotMAC) != sha256.Size {
-		return ErrInvalidSignature
+		return nil, ErrInvalidSignature
+	}
+	return gotMAC, nil
+}
+
+// Verify checks timestamp freshness and validates the HMAC-SHA256 signature in constant time.
+func (s *Signer) Verify(method, path string, body []byte, timestamp, nonce, signature string) error {
+	gotMAC, err := s.precheckHeaders(timestamp, nonce, signature)
+	if err != nil {
+		return err
 	}
 
-	expectedMAC := s.computeMAC(method, path, timestamp, nonce, body)
+	expectedMAC := s.computeMAC(
+		method,
+		path,
+		strings.TrimSpace(timestamp),
+		strings.TrimSpace(nonce),
+		body,
+	)
 	if !hmac.Equal(gotMAC, expectedMAC) {
 		return ErrInvalidSignature
 	}

@@ -36,6 +36,8 @@ const (
 	defaultMaxBatchResponseBytes = 32 << 20 // 32 MiB cumulative response body budget per batch
 	defaultMaxBatchTimeout       = 310 * time.Second
 	defaultServerWriteTimeout    = 320 * time.Second
+	maxResponseHeaderBytes       = 64 << 10 // 64 KiB cap on upstream HTTP response headers
+	maxServerHeaderBytes         = 16 << 10 // 16 KiB cap on inbound HTTP request headers
 )
 
 var validTargetURLPattern = regexp.MustCompile(`^https?://[A-Za-z0-9.\-:\[\]]+(?:[/?#][^\s\x00-\x1f\x7f]*)?$`)
@@ -162,15 +164,16 @@ func NewServer(cfg Config, logger *slog.Logger, opts ...Option) (*Server, error)
 	}
 
 	transport := &http.Transport{
-		Proxy:                 nil, // Never honor HTTP_PROXY/HTTPS_PROXY to prevent SSRF bypass.
-		DialContext:           netguard.SafeDialContext(cfg.AllowPrivate, cfg.DefaultTimeout),
-		TLSClientConfig:       tlsCfg,
-		TLSHandshakeTimeout:   cfg.DefaultTimeout,
-		MaxIdleConns:          cfg.MaxConcurrency * 2,
-		MaxIdleConnsPerHost:   maxIdlePerHost,
-		IdleConnTimeout:       60 * time.Second,
-		ExpectContinueTimeout: time.Second,
-		ForceAttemptHTTP2:     true,
+		Proxy:                  nil, // Never honor HTTP_PROXY/HTTPS_PROXY to prevent SSRF bypass.
+		DialContext:            netguard.SafeDialContext(cfg.AllowPrivate, cfg.DefaultTimeout),
+		TLSClientConfig:        tlsCfg,
+		TLSHandshakeTimeout:    cfg.DefaultTimeout,
+		MaxResponseHeaderBytes: maxResponseHeaderBytes,
+		MaxIdleConns:           cfg.MaxConcurrency * 2,
+		MaxIdleConnsPerHost:    maxIdlePerHost,
+		IdleConnTimeout:        60 * time.Second,
+		ExpectContinueTimeout:  time.Second,
+		ForceAttemptHTTP2:      true,
 	}
 
 	httpClient := &http.Client{
@@ -215,6 +218,28 @@ func (s *Server) Handler() http.Handler {
 	return mux
 }
 
+func (s *Server) newHTTPServer() *http.Server {
+	return &http.Server{
+		Handler:           s.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      defaultServerWriteTimeout,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    maxServerHeaderBytes,
+	}
+}
+
+func (s *Server) newMetricsServer() *http.Server {
+	return &http.Server{
+		Handler:           s.metrics.Handler(),
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      10 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    maxServerHeaderBytes,
+	}
+}
+
 // Run starts the gateway HTTP server (and optional metrics server) and blocks
 // until ctx is canceled or a fatal listen error occurs, shutting down gracefully.
 func (s *Server) Run(ctx context.Context) error {
@@ -226,13 +251,7 @@ func (s *Server) Run(ctx context.Context) error {
 		return fmt.Errorf("egressgateway: listen %s: %w", listenAddr, err)
 	}
 
-	httpServer := &http.Server{
-		Handler:           s.Handler(),
-		ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout:       30 * time.Second,
-		WriteTimeout:      defaultServerWriteTimeout,
-		IdleTimeout:       60 * time.Second,
-	}
+	httpServer := s.newHTTPServer()
 
 	var metricsServer *http.Server
 	var metricsLn net.Listener
@@ -242,12 +261,7 @@ func (s *Server) Run(ctx context.Context) error {
 			_ = ln.Close()
 			return fmt.Errorf("egressgateway: listen metrics %s: %w", s.cfg.MetricsAddr, err)
 		}
-		metricsServer = &http.Server{
-			Handler:           s.metrics.Handler(),
-			ReadHeaderTimeout: 5 * time.Second,
-			ReadTimeout:       10 * time.Second,
-			IdleTimeout:       60 * time.Second,
-		}
+		metricsServer = s.newMetricsServer()
 	}
 
 	errCh := make(chan error, 2)
@@ -309,10 +323,25 @@ func (s *Server) authenticateRequest(w http.ResponseWriter, r *http.Request, max
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
 		return nil, false
 	}
+	if !s.cfg.AllowNonLoopback && !isLoopbackRemoteAddr(r.RemoteAddr) {
+		s.metrics.IncAuthRejected()
+		s.logger.Warn("egress_gateway_remote_rejected", "path", r.URL.Path, "remote_addr", r.RemoteAddr)
+		writeJSONAndClose(w, http.StatusForbidden, map[string]string{"error": "forbidden: loopback client required"})
+		return nil, false
+	}
 	if r.URL.RawQuery != "" || r.URL.ForceQuery {
 		s.metrics.IncAuthRejected()
 		s.logger.Warn("egress_gateway_query_rejected", "path", r.URL.Path)
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "query parameters are not allowed"})
+		writeJSONAndClose(w, http.StatusBadRequest, map[string]string{"error": "query parameters are not allowed"})
+		return nil, false
+	}
+
+	// Pre-check auth headers before reading r.Body and force Connection: close on
+	// failure so net/http does not drain unread streaming bodies for Keep-Alive.
+	if err := s.signer.PrecheckRequest(r); err != nil {
+		s.metrics.IncAuthRejected()
+		s.logger.Warn("egress_gateway_auth_rejected", "path", r.URL.Path, "reason", err.Error())
+		writeJSONAndClose(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized: " + err.Error()})
 		return nil, false
 	}
 
@@ -321,10 +350,10 @@ func (s *Server) authenticateRequest(w http.ResponseWriter, r *http.Request, max
 	if err != nil {
 		var maxErr *http.MaxBytesError
 		if errors.As(err, &maxErr) {
-			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "request body too large"})
+			writeJSONAndClose(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "request body too large"})
 			return nil, false
 		}
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "failed to read request body"})
+		writeJSONAndClose(w, http.StatusBadRequest, map[string]string{"error": "failed to read request body"})
 		return nil, false
 	}
 
@@ -426,8 +455,12 @@ func (s *Server) handleBatchFetch(w http.ResponseWriter, r *http.Request) {
 			defer func() {
 				if rec := recover(); rec != nil {
 					s.metrics.IncErrors()
+					s.logger.Error("egress_gateway_batch_worker_panic",
+						"worker_index", idx,
+						"panic", sanitizePanicValue(rec),
+					)
 					results[idx] = FetchResponse{
-						Error: fmt.Sprintf("internal worker panic: %v", rec),
+						Error: "internal worker error",
 					}
 				}
 			}()
@@ -715,13 +748,25 @@ func (s *Server) executeFetchWithBudget(parentCtx context.Context, req FetchRequ
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	if budget != nil && budget.remaining() <= 0 {
-		s.metrics.IncErrors()
-		return FetchResponse{
-			StatusCode: resp.StatusCode,
-			Headers:    cloneHeaders(resp.Header),
-			DurationMS: time.Since(start).Milliseconds(),
-			Error:      fmt.Sprintf("batch response body memory budget exceeded (%d bytes)", budget.limit),
+	var headerBytes int64
+	if budget != nil {
+		headerBytes = estimateHeaderBytes(resp.Header)
+		if headerBytes > 0 && !budget.tryConsume(headerBytes) {
+			s.metrics.IncErrors()
+			return FetchResponse{
+				StatusCode: resp.StatusCode,
+				DurationMS: time.Since(start).Milliseconds(),
+				Error:      fmt.Sprintf("batch response memory budget exceeded (%d bytes)", budget.limit),
+			}
+		}
+		if budget.remaining() <= 0 && resp.ContentLength != 0 {
+			budget.release(headerBytes)
+			s.metrics.IncErrors()
+			return FetchResponse{
+				StatusCode: resp.StatusCode,
+				DurationMS: time.Since(start).Milliseconds(),
+				Error:      fmt.Sprintf("batch response memory budget exceeded (%d bytes)", budget.limit),
+			}
 		}
 	}
 
@@ -736,10 +781,12 @@ func (s *Server) executeFetchWithBudget(parentCtx context.Context, req FetchRequ
 	if readErr != nil {
 		bReader.releaseAll()
 		if errors.Is(readErr, errBatchBudgetExceeded) {
+			if budget != nil {
+				budget.release(headerBytes)
+			}
 			s.metrics.IncErrors()
 			return FetchResponse{
 				StatusCode: resp.StatusCode,
-				Headers:    cloneHeaders(resp.Header),
 				DurationMS: time.Since(start).Milliseconds(),
 				Error:      fmt.Sprintf("batch response body memory budget exceeded (%d bytes)", budget.limit),
 			}
@@ -808,6 +855,40 @@ func cloneHeaders(h http.Header) map[string][]string {
 	return out
 }
 
+func estimateHeaderBytes(h http.Header) int64 {
+	var total int64
+	for k, vals := range h {
+		keyLen := int64(len(k))
+		for _, v := range vals {
+			total += keyLen + int64(len(v)) + 4
+		}
+	}
+	return total
+}
+
+func isLoopbackRemoteAddr(remoteAddr string) bool {
+	host := strings.TrimSpace(remoteAddr)
+	if host == "" {
+		return false
+	}
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	ip := net.ParseIP(strings.Trim(host, "[]"))
+	return ip != nil && ip.IsLoopback()
+}
+
+func sanitizePanicValue(rec any) string {
+	switch v := rec.(type) {
+	case error:
+		return logx.SanitizeURLError(v)
+	case string:
+		return logx.SanitizeURLError(errors.New(v))
+	default:
+		return logx.SanitizeURLError(fmt.Errorf("%v", v))
+	}
+}
+
 func buildTLSConfig(sslVerify bool, caBundle string) (*tls.Config, error) {
 	tlsCfg := &tls.Config{
 		MinVersion:         tls.VersionTLS12,
@@ -832,4 +913,12 @@ func writeJSON(w http.ResponseWriter, status int, payload any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(payload)
+}
+
+func writeJSONAndClose(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("Connection", "close")
+	writeJSON(w, status, payload)
+	// Expire the read deadline so net/http finishRequest()->reqBody.Close() cannot block
+	// draining an unread streaming chunked request body after sending Connection: close.
+	_ = http.NewResponseController(w).SetReadDeadline(time.Now())
 }
